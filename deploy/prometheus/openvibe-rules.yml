@@ -54,6 +54,16 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: 'OpenVibe.AI is throttling free use hard ({{ $value }} requests in 15 minutes): review /console/abuse'
+      # A bot hammering a site (Report server/traffic/now.js, plan AD.40 step 4): one bot over 600 requests a minute on
+      # one site, averaged over ten minutes, for ten more. Every bot is welcome (robots.txt allows all); this is about
+      # load. A ticket, not a page: openvibe.report/traffic "Right now" names it. Busiest on 11-30: Meta's AI crawler on
+      # git.openvibe.codes at ~48 a minute.
+      - alert: OpenVibeBotHammering
+        expr: max by (host, agent) (report_traffic_bot_rpm) > 600
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: '{{ $labels.agent }} is asking {{ $labels.host }} for {{ $value | printf "%.0f" }} requests a minute: see openvibe.report/traffic'
       # OpenVibe.Live's transcription (Live server/ai/media-analysis.js): OpenVibe.AI delivers a window whose words read
       # as the hard floor's minors line flagged instead of dropping it (AI #597; the line reads a child and a bare body
       # within 300 characters, AI #599). A ticket, not a page: a person reviews it. The journal of openvibe-live names
