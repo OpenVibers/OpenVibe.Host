@@ -227,6 +227,21 @@ function method(hasAffiliate) {
 </section>`;
 }
 
+/**
+ * Hourly machines (12-05): a VPS, a browser or an agent box by the hour, the cheapest place first, live on OpenVibe.Run
+ * (our own and shared machines, then TierHive, Hetzner, OVH, Daytona, E2B…). The plans themselves are in the table
+ * (kind VPS lists TierHive's hourly plans); this says where to run one now.
+ */
+function hourlySection() {
+    // Our own sites, so no commission; said on each link like every other link out of the page.
+    const run = (kind, label) => `<li>${out(`https://openvibe.run/api/v1/compute/offers?kind=${kind}`, label)}</li>`;
+    return `<section aria-labelledby="hc-hourly-h">
+<h2 id="hc-hourly-h">Hourly machines for agents and bots</h2>
+<p class="hc-dim">Need one for an hour, not a month? OpenVibe picks the cheapest place that can run it right now: our own and shared machines first, then TierHive, Hetzner, OVH, Daytona, E2B and the rest. The same list is open to code through the OpenVibe SDK.</p>
+<ul class="hc-hourly">${run('linux', 'A VPS, cheapest now')}${run('browser', 'A browser, cheapest now')}${run('code', 'An agent box, cheapest now')}<li>${out('https://openvibe.exchange/compute', 'Every compute price')}</li></ul>
+</section>`;
+}
+
 function catalog({ result, query, providers, currencies, dedicated = { plans: [], total: 0 }, databases = { plans: [], total: 0 } }) {
     const plans = result.plans;
     const filtered = Object.keys(query || {}).some((k) => k !== 'sort' && k !== 'cursor' && query[k]);
@@ -257,6 +272,7 @@ ${databases.plans.length > 10 ? `<p class="hc-more">${link('/catalog?kind=databa
 ${filters(query, providers, currencies)}
 ${planTable(plans, { caption: `${plans.length}${result.next_cursor ? '+' : ''} plan${plans.length === 1 ? '' : 's'}, sorted by ${(SORTS.find(([v]) => v === (query.sort || 'price')) || SORTS[0])[1].toLowerCase()}` })}
 ${empty}${next}
+${hourlySection()}
 ${dedicatedSection}
 ${databaseSection}
 <p class="hc-links">${link('/catalog/promos', 'Current promotions')} · ${link('/catalog/providers', 'All providers')}</p>
