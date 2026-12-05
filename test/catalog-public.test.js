@@ -44,7 +44,10 @@ const { boot, check, done } = require('./helpers/boot');
             assert.match(page.text, /We earn a commission on this link\./, 'the affiliate visit link says we earn a commission');
             assert.match(page.text, /No commission\./, 'the source link says we earn nothing');
             const plans = await t.api('GET', '/catalog'); assert.match(plans.text, /<form class="hc-filters" method="get" action="\/catalog"/); assert.match(plans.text, /<table class="hc-table">/);
-            assert.match(plans.text, /How the comparison works/); assert.doesNotMatch(plans.text, /<script[^>]*src="[^"]*catalog/, 'the catalog needs no script of its own');
+            // Hourly machines (12-05): where to run one now, on OpenVibe.Run, each link saying it earns no commission.
+            for (const kind of ['linux', 'browser', 'code']) assert.match(plans.text, new RegExp(`https://openvibe\\.run/api/v1/compute/offers\\?kind=${kind}`));
+            assert.match(plans.text, /Hourly machines for agents and bots/);
+            assert.match(plans.text, /how the comparison works|How the comparison works/); assert.doesNotMatch(plans.text, /<script[^>]*src="[^"]*catalog/, 'the catalog needs no script of its own');
             assert.ok(!/\$0\.00(?!\d)/.test(plans.text), 'the comparison never prints $0.00 for an unknown price');
             assert.match(plans.text, /<span class="hc-term">Monthly<\/span>/);
             assert.match(plans.text, /<span class="hc-term">term not published<\/span>/, 'a plan with no term says so');

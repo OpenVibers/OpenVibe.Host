@@ -70,6 +70,10 @@
 
 /* Providers and promotions. */
 .hc-providers { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr)); gap: .75rem; }
+/* Hourly machines: four links, each with its no-commission note under it, two to four across. */
+.hc-hourly { list-style: none; padding: 0; margin: .5rem 0 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(13rem, 100%), 1fr)); gap: .5rem; }
+.hc-hourly li { display: grid; gap: .15rem; padding: .75rem .9rem; border: 1px solid var(--hs-line); border-radius: 12px; background: var(--hs-card); min-width: 0; }
+.hc-hourly a { font-weight: 650; min-height: 44px; display: flex; align-items: center; }
 .hc-providers li { display: flex; flex-direction: column; gap: .3rem; padding: 1rem; border: 1px solid var(--hs-line); border-radius: 12px; background: var(--hs-card); }
 .hc-providers li span { color: var(--hs-muted); font-size: 14px; }
 .hc-promos { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr)); gap: .75rem; }
