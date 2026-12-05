@@ -39,6 +39,11 @@ OpenVibe's own static hosting moved to OpenVibe.Space ([below](#static-hosting-m
     fallback), through the same mapping (`digitalocean-sizes`, `hetzner-server-types`, prices in euros as Hetzner
     states them). Without a token that provider is left out. `POST /internal/config/host.data_sources/test/:key` is the
     Setup tab's Test button: one read-only call, one line back, never the token.
+  - TierHive's hourly NAT VPS (2026-12-05), read the same way but without an account: its public price feed
+    (`tierhive.com/api/pricing.php`, per resource-hour) becomes the plans on its own cards, 128 MB to 8 GB with NVMe, at
+    the lowest tiers, each in the locations whose RAM ceiling allows it (`tierhive-pricing`, kind `vps`, the month shown
+    as 730 hours). Running one for an agent, bot or browser is Run's: `GET https://openvibe.run/api/v1/compute/offers`
+    ranks it beside our own nodes and the other providers.
   - Staff entries, which must name their source URL.
   - Nothing is estimated. A value the source does not state is shown as Unknown.
 - **Offers** (`/catalog/offers`, `GET /api/v1/catalog/offers`, a block on the front page). What providers post on LowEndSpirit's Offers board, from its public feed through Sources (`lowendspirit-offers`; `server/catalog/offers.js`). LowEndTalk's and LowEndBox's feeds (`lowendtalk-offers`, `lowendbox-posts`) answer 403 to the production host's network (2026-10-18), so those sources are off. Host keeps the headline, poster, date and link, and the cheapest "per month" or "per year" price the headline (or the post's opening) states, as stated, with its monthly equivalent (a yearly price divided by 12). LowEndBox editorials and giveaways are not offers; a post the source removes is hidden; offers older than 120 days drop off. Newest first, or cheapest a month within one currency (`sort=price` needs `currency`: nothing is converted); filters `currency`, `max_monthly`, `source`, `priced=1`.

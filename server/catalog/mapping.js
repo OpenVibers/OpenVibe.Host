@@ -15,6 +15,8 @@ const SOURCES = Object.freeze({
     // Read by Host itself with the owner's read-only token (server/catalog/keyed-feeds.js), not through Sources.
     'digitalocean-sizes': { slug: 'digitalocean', name: 'DigitalOcean', homepage_url: 'https://www.digitalocean.com/', source_url: 'https://www.digitalocean.com/pricing/droplets' },
     'hetzner-server-types': { slug: 'hetzner', name: 'Hetzner', homepage_url: 'https://www.hetzner.com/', source_url: 'https://www.hetzner.com/cloud/' },
+    // Read by Host itself from TierHive's public price feed (server/catalog/keyed-feeds.js), no account needed.
+    'tierhive-pricing': { slug: 'tierhive', name: 'TierHive', homepage_url: 'https://tierhive.com/', source_url: 'https://tierhive.com/#calculator' },
 });
 const number = (v, field) => {
     if (v == null) return null;
@@ -259,6 +261,21 @@ function hetzner(x, id, title) {
     };
 }
 
+/** TierHive: billed by the hour; the month shown is 730 hours of it. NAT IPv4 (ports mapped), NVMe, shared CPU. */
+function tierhive(x, id, title) {
+    const hourly = number(x.price_hourly, 'hourly price');
+    if (!(hourly > 0)) throw new TypeError('missing hourly price');
+    const ram = number(x.ram_mb, 'ram');
+    const ramLabel = ram < 1024 ? `${ram} MB` : `${ram / 1024} GB`;
+    return {
+        name: `${(typeof title === 'string' && title.trim()) || id} · ${ramLabel}, ${x.disk_gb} GB NVMe, NAT IPv4`,
+        kind: 'vps', vcpu: null, ram_mb: ram, disk_gb: number(x.disk_gb, 'disk'), disk_type: 'nvme',
+        bandwidth_gb: null, unmetered: null, port_mbps: null,
+        price_monthly: Math.round(hourly * 730 * 100) / 100, price_hourly: hourly, ipv4: null,
+        locations: Array.isArray(x.locations) ? x.locations.map(String).slice(0, 60) : null,
+    };
+}
+
 function mapItem(item) {
     const provider = SOURCES[item && item.source_key];
     if (!provider) return null;
@@ -292,6 +309,11 @@ function mapItem(item) {
     if (item.source_key === 'hetzner-server-types') {
         const plan = hetzner(x, id, item.title);
         return plan && { ...common, ...plan, currency: 'EUR' };
+    }
+    if (item.source_key === 'tierhive-pricing') {
+        const plan = tierhive(x, id, item.title);
+        // Billed by the hour: the monthly price is the hourly one times 730, and price_hourly says the real one.
+        return plan && { ...common, ...plan };
     }
     if (item.source_key === 'ovhcloud-vps') {
         const plan = ovhcloud(x, id, item.title);

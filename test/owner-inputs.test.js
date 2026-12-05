@@ -24,9 +24,18 @@ const BAD_HZ = 'madeupHETZNERtokenTHEPROVIDERECHOESBACK000000000000000003';
 const GOOD_HZ = 'madeupHETZNERtokenTHATWORKS0000000000000000000000000004';
 const SECRETS = [ENV_DO, PANEL_DO, BAD_HZ, GOOD_HZ];
 
+const TIERHIVE_FEED = {
+    locations: [{ location_id: 1, name: 'London, UK', max_ram_mb: 8192 }, { location_id: 14, name: 'Tokyo, JP', max_ram_mb: 1024 }],
+    cpu_tiers: [{ token_cost_per_hour: '0.000000' }, { token_cost_per_hour: '0.000020', is_default: 1 }], iops_tiers: [{ token_cost_per_hour: '0.000000' }], network_tiers: [{ token_cost_per_hour: '0.000000' }],
+    base_costs: [{ resource_name: 'ram', location_id: null, tier_name: null, token_cost_per_unit_hour: '0.00000090', is_active: 1 },
+        { resource_name: 'fast_disk', location_id: null, tier_name: null, token_cost_per_unit_hour: '0.00002000', is_active: 1 },
+        { resource_name: 'DHCP', location_id: null, tier_name: null, token_cost_per_unit_hour: '0.00000100', is_active: 1 }],
+};
 const calls = [];
 async function fakeFetch(url, init = {}) {
     const u = String(url);
+    // TierHive's public price feed (no account): a fixed copy, so no test reaches the real one.
+    if (u === 'https://tierhive.com/api/pricing.php') return new Response(JSON.stringify(TIERHIVE_FEED), { status: 200, headers: { 'Content-Type': 'application/json' } });
     if (!u.startsWith('https://api.digitalocean.com/') && !u.startsWith('https://api.hetzner.cloud/')) return globalThis.fetch(url, init);
     const auth = String((init.headers && (init.headers.Authorization || init.headers.authorization)) || '');
     calls.push({ url: u, auth });
@@ -103,7 +112,16 @@ async function fakeFetch(url, init = {}) {
             assert.strictEqual(put2.status, 200, put2.text.slice(0, 300));
             const before = calls.length;
             const report = await t.ctx.keyedFeeds.pull();
-            assert.deepStrictEqual(report, { digitalocean: { applied: 2, held: 0 }, hetzner: { applied: 1, held: 0 } });
+            assert.deepStrictEqual(report, { digitalocean: { applied: 2, held: 0 }, hetzner: { applied: 1, held: 0 }, tierhive: { applied: 6, held: 0 } });
+            // TierHive needs no account: its hourly VPS shapes, each in the locations whose RAM ceiling allows it.
+            const th = (await t.ctx.catalog.plans({ provider: 'tierhive', currency: 'USD' })).plans;
+            const std = th.find((p) => Number(p.ram_mb) === 2048);
+            assert.strictEqual(Number(std.price_hourly), 0.002344);
+            assert.strictEqual(Number(std.price_monthly), 1.71);
+            assert.strictEqual(std.kind, 'vps');
+            assert.match(std.name, /TierHive Standard · 2 GB, 25 GB NVMe, NAT IPv4/);
+            assert.deepStrictEqual(std.locations, ['London, UK']);
+            assert.ok(th.find((p) => Number(p.ram_mb) === 128).locations.includes('Tokyo, JP'));
             assert.ok(calls.slice(before).filter((c) => c.url.includes('digitalocean')).every((c) => c.auth === `Bearer ${PANEL_DO}`), 'the feed used the panel token');
             const dO = (await t.ctx.catalog.plans({ provider: 'digitalocean' })).plans;
             assert.deepStrictEqual(dO.map((p) => p.name).sort(), ['Basic · 1 vCPU, 1 GB', 'Premium AMD · 2 vCPU, 4 GB']);
