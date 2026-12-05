@@ -13,7 +13,9 @@
  * type), answered in one line.
  */
 const TIMEOUT_MS = 15_000;
-const API = Object.freeze({ digitalocean: 'https://api.digitalocean.com', hetzner: 'https://api.hetzner.cloud' });
+const API = Object.freeze({ digitalocean: 'https://api.digitalocean.com', hetzner: 'https://api.hetzner.cloud', tierhive: 'https://tierhive.com' });
+// Feeds read without an account: their prices are public (TierHive publishes its per-resource rates, 2026-12-05).
+const PUBLIC = new Set(['tierhive']);
 
 async function getJson(fetchImpl, url, token) {
     let res;
@@ -84,15 +86,41 @@ async function hetznerItems(fetchImpl, token, at) {
     return out;
 }
 
+/**
+ * TierHive: hourly NAT VPS priced per resource-hour (GET /api/pricing.php: RAM per MB, NVMe per GB, DHCP, CPU/IOPS/
+ * network tiers; 1 token = $1). Its plans are the standard shapes on its own plan cards, at the lowest tiers, each
+ * offered in every location whose RAM ceiling allows it.
+ */
+async function tierhiveItems(fetchImpl, _token, at) {
+    let res;
+    try { res = await fetchImpl(`${API.tierhive}/api/pricing.php`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(TIMEOUT_MS) }); }
+    catch { throw new Error('TierHive could not be reached.'); }
+    if (!res.ok) throw new Error(`TierHive answered ${res.status}.`);
+    const r = await res.json().catch(() => null);
+    const rate = Object.fromEntries(((r && r.base_costs) || []).filter((b) => b && b.is_active !== 0 && b.location_id == null && b.tier_name == null)
+        .map((b) => [b.resource_name, Number(b.token_cost_per_unit_hour)]));
+    if (!r || !Array.isArray(r.locations) || !(rate.ram > 0) || !(rate.fast_disk > 0)) throw new Error('TierHive\'s price feed lacks its RAM or disk rates.');
+    const low = (list) => { const v = Math.min(...(list || []).map((t) => Number(t.token_cost_per_hour) || 0)); return Number.isFinite(v) ? v : 0; };
+    const extras = low(r.cpu_tiers) + low(r.iops_tiers) + low(r.network_tiers) + (rate.DHCP || 0);
+    const out = [];
+    for (const [ram, disk, title] of [[128, 1, 'Micro'], [512, 5, 'Small'], [1024, 10, '1 GB'], [2048, 25, 'Standard'], [4096, 50, 'Maximum'], [8192, 50, '8 GB']]) {
+        const where = r.locations.filter((l) => Number(l.max_ram_mb) >= ram).map((l) => String(l.name));
+        if (!where.length) continue;
+        const hourly = Math.round((ram * rate.ram + disk * rate.fast_disk + extras) * 1e6) / 1e6;
+        out.push(item('tierhive-pricing', `${ram}mb-${disk}gb`, `TierHive ${title}`, { ram_mb: ram, disk_gb: disk, price_hourly: hourly, locations: where, network: 'nat-ipv4' }, at));
+    }
+    return out;
+}
+
 function createKeyedFeeds({ catalog, dataSources, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console }) {
-    const read = { digitalocean: digitalOceanItems, hetzner: hetznerItems };
+    const read = { digitalocean: digitalOceanItems, hetzner: hetznerItems, tierhive: tierhiveItems };
 
     /** Read every feed that has a token. Answers { [feed]: { skipped } | { applied, held } | { error } }. */
     async function pull() {
         const report = {};
         for (const feed of Object.keys(read)) {
-            const t = dataSources.token(feed);
-            if (!t.value) { report[feed] = { skipped: 'no token' }; continue; }
+            const t = PUBLIC.has(feed) ? { value: '' } : dataSources.token(feed);
+            if (!t.value && !PUBLIC.has(feed)) { report[feed] = { skipped: 'no token' }; continue; }
             try {
                 const items = await read[feed](fetchImpl, t.value, new Date(now()).toISOString());
                 let applied = 0;
@@ -103,7 +131,7 @@ function createKeyedFeeds({ catalog, dataSources, fetchImpl = globalThis.fetch, 
                 }
                 report[feed] = { applied, held };
             } catch (err) {
-                const message = String((err && err.message) || 'failed').split(t.value).join('[hidden]').slice(0, 200);
+                const message = (t.value ? String((err && err.message) || 'failed').split(t.value).join('[hidden]') : String((err && err.message) || 'failed')).slice(0, 200);
                 report[feed] = { error: message };
                 log.warn(`[Host] ${feed} prices: ${message}`);
             }
@@ -131,4 +159,4 @@ function createKeyedFeeds({ catalog, dataSources, fetchImpl = globalThis.fetch, 
     return { pull, test, feeds: Object.keys(read) };
 }
 
-module.exports = { createKeyedFeeds, digitalOceanItems, hetznerItems, API };
+module.exports = { createKeyedFeeds, digitalOceanItems, hetznerItems, tierhiveItems, API, PUBLIC };
