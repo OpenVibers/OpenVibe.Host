@@ -252,3 +252,12 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: "ovhost reconcile has not completed a pass for an hour: auto services are not following main"
+  # What our outside data sources allow (OpenVibe.Sources server/terms.js, openvibe-sdk/data-rights).
+  - name: openvibe-data-terms
+    rules:
+      - alert: OpenVibeDataTermsChanged
+        expr: sources_terms_attention > 0
+        for: 1h
+        labels: { severity: ticket }
+        annotations:
+          summary: "The terms of {{ $value }} data source(s) changed or need reading again: GET /api/v1/data-rights on Sources says which and what; read the page, then move its date in openvibe-sdk/data-rights"
