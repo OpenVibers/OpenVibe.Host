@@ -127,7 +127,6 @@ async function createApp(opts = {}) {
         res.set('Cache-Control', 'public, max-age=3600').set('Access-Control-Allow-Origin', '*').json({ ...doc, paths });
     });
     app.disable('x-powered-by');
-    app.disable('etag');
     app.set('trust proxy', config.trustProxy);
     const release = require('openvibe-shared/release').createRelease({ service: 'host', root: path.join(__dirname, '..') });
     setRelease(release.release);
