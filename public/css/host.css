@@ -49,4 +49,4 @@ ul.domains { padding-left: 1.2rem; } ul.domains li { margin-bottom: 1rem; }
    home, 2026-10-30). It wraps like the rest of the footer. */
 a.ov-shipped-notes { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 /* Design rule 201: the intro is one line on a computer, at most two on a phone. */
-@media (max-width: 640px) { .intro { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } }
+/* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */

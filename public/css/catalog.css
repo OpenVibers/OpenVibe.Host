@@ -297,4 +297,4 @@ html[data-ov-motion=off] .hh-cards a:hover{transform: none}
 .hc-change-prices { color: var(--hs-muted); font-variant-numeric: tabular-nums; }
 @media (max-width: 400px) { .hc-change-move { align-items: flex-start; margin-left: 0; } }
 /* Design rule 201: the intro is one line on a computer, at most two on a phone. */
-@media (max-width: 640px) { .hc-lede { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } }
+/* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */
