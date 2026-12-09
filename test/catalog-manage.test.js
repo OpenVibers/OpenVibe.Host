@@ -16,6 +16,13 @@ const { boot, check, done } = require('./helpers/boot');
             r = await t.api('POST', '/api/v1/catalog/promos', { as: staff, json: { provider_id: provider.id, title: 'Credit', url: 'https://example.test/promo' } }); assert.strictEqual(r.status, 201, r.text); promo = r.json().promo;
             r = await t.api('PATCH', `/api/v1/catalog/promos/${promo.id}`, { as: staff, json: { details: 'New accounts' } }); assert.strictEqual(r.json().promo.details, 'New accounts');
         });
+        await check('an empty filter is "any": the form\'s untouched Any RAM never breaks a search (12-08 walk)', async () => {
+            const r = await t.api('GET', '/api/v1/catalog/plans?min_ram_mb=&min_disk_gb=&max_price=50');
+            assert.strictEqual(r.status, 200, r.text.slice(0, 200));
+            assert.ok(r.json().plans.some((p) => p.id === plan.id), 'the plan is found');
+            const bad = await t.api('GET', '/api/v1/catalog/plans?min_ram_mb=lots');
+            assert.strictEqual(bad.status, 422, 'a real bad number is still refused');
+        });
         await check('non-staff forbidden; invalid and unsourced plans refused', async () => {
             const deny = await t.api('POST', '/api/v1/catalog/providers', { as: reader, json: { slug: 'bad' } }); assert.strictEqual(deny.status, 403); assert.strictEqual(deny.json().code, 'host.catalog.forbidden');
             const bad = await t.api('POST', '/api/v1/catalog/plans', { as: staff, json: { provider_id: provider.id, name: 'No source', external_id: 'bad', kind: 'vps', currency: 'USD', price_monthly: 1 } }); assert.strictEqual(bad.status, 422); assert.strictEqual(bad.json().code, 'host.catalog.invalid');

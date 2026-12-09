@@ -230,8 +230,9 @@ function createCatalog({ store, community = null, log = console, indexnow = null
         let where = "p.status = 'active' AND v.status = 'active' AND p.currency = ?";
         for (const [key, col] of [['kind', 'p.kind'], ['provider', 'v.slug'], ['location', 'p.locations']]) if (query[key]) { where += key === 'location' ? ' AND ? = ANY(p.locations)' : ` AND ${col} = ?`; args.push(query[key]); }
         if (query.kind && !kinds.has(query.kind)) invalid('Invalid kind');
-        for (const [key, col] of [['min_vcpu', 'p.vcpu'], ['min_ram_mb', 'p.ram_mb'], ['min_disk_gb', 'p.disk_gb'], ['max_price', 'p.price_monthly']]) if (query[key] != null) {
-            const n = Number(query[key]); if (!Number.isFinite(n) || n < 0 || query[key] === '') invalid(`Invalid ${key}`);
+        // An empty filter is "any" (12-08 walk: the form sends an untouched "Any RAM" as min_ram_mb= and the search failed).
+        for (const [key, col] of [['min_vcpu', 'p.vcpu'], ['min_ram_mb', 'p.ram_mb'], ['min_disk_gb', 'p.disk_gb'], ['max_price', 'p.price_monthly']]) if (query[key] != null && String(query[key]).trim() !== '') {
+            const n = Number(query[key]); if (!Number.isFinite(n) || n < 0) invalid(`Invalid ${key}`);
             where += ` AND ${col} ${key === 'max_price' ? '<=' : '>='} ?`; args.push(n);
         }
         // The stale cutoff is the last of the ORDER BY placeholders, so it goes after the filters: the count below
