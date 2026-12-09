@@ -32,7 +32,11 @@
 .cs-btn:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent, #60a5fa) 55%, transparent); outline-offset: 2px; }
 .cs-quiet, .cs-small { background: transparent; color: var(--text-primary, #e6edf7); border-color: var(--border, #2c3d5c); }
 .cs-small { padding: 5px 10px; font-size: 0.82rem; }
-.cs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-top: 18px; }
+/* A column is never wider than the screen: at 320 px the gutters leave 288 px, and a 320 px minimum pushed the card 32 px
+   past the edge (12-09, UI note #145). */
+.cs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 14px; margin-top: 18px; }
+.cs-grid > *, .cs-form > *, .cs-form label { min-width: 0; }
+.cs-form input, .cs-form select, .cs-form .ov-sel { box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; }
 .cs-card { padding: 18px; border: 1px solid var(--border, #2c3d5c); border-radius: 16px; background: var(--bg-secondary, #101828); margin-top: 14px; }
 .cs-grid .cs-card { margin-top: 0; }
 .cs-card h2 { margin: 0 0 12px; font-size: 1.1rem; }
@@ -46,7 +50,7 @@
 .cs-help summary { cursor: pointer; color: var(--accent, #60a5fa); font-size: 0.9rem; }
 .cs-help ul { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary, #9fb0c8); font-size: 0.86rem; display: grid; gap: 6px; }
 .cs-log li { font-size: 0.9rem; }
-@media (max-width: 640px) { .cs-stats { width: 100%; } .cs-stats > div { flex: 1; min-width: 0; } }
+@media (max-width: 640px) { .cs-stats { width: 100%; flex-wrap: wrap; } .cs-stats > div { box-sizing: border-box; flex: 1 1 80px; min-width: 0; } .cs-stats span { display: block; white-space: nowrap; } }
 /* On a phone each server is a card: its name, then labelled facts, then its power buttons, all in view (no sideways scroll). */
 @media (max-width: 720px) {
   .cs-table-wrap { overflow: visible; border: 0; background: transparent; }
