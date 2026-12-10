@@ -18,6 +18,12 @@
 .hc-filter-actions { display: flex; align-items: center; gap: .75rem; }
 .hc-filter-actions button { min-height: 2.4rem; font-weight: 600; background: var(--accent-strong, #2563eb); color: var(--on-accent-strong, #fff); }
 .hc-reset { font-size: 14px; color: var(--hs-muted); }
+/* A finger's targets (12-09, UI notes #415 #416, Codex's 360 px walk: Compare measured 97 x 40, Reset 37 x 22 and Visit
+   provider 129 x 38 px). */
+@media (pointer: coarse) {
+    .hc-filter-actions button, .hc-visit .button { min-height: 44px; box-sizing: border-box; }
+    .hc-reset { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 6px; }
+}
 
 /* The comparison table. */
 .hc-table-wrap { border: 1px solid var(--hs-line); border-radius: 12px; overflow: hidden; background: var(--hs-card); }
