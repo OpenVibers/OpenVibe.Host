@@ -91,10 +91,13 @@ function createCatalogPages({ catalog, domainCheck, benchmarks, community, confi
         try { await fn(req, res); } catch (err) {
             cachePage(req, res, false);
             const status = err.status || 500;
-            const body = status === 404 ? '<h1>Not in the catalog</h1><p>This entry is not listed (or no longer is).</p><p><a href="/catalog">Compare plans</a></p>'
+            // 12-09 (the error-page walk, UI note #336: a bare heading, a line and a link, nothing that read as a page): the
+            // network's not-found card, what happened and the ways on.
+            const body = status === 404 ? require('openvibe-shared/kit').gone({ title: 'Not in the catalog', text: 'This provider or plan is not listed, or no longer is. Providers leave the catalog when their offers end.',
+                actions: [{ href: '/catalog', label: 'Compare plans' }, { href: '/catalog/providers', label: 'Every provider' }] })
                 : status === 422 ? '<h1>That filter did not work</h1><p>' + esc(err.message) + '</p><p><a href="/catalog">Clear the filters</a></p>'
                     : '<h1>Catalog error</h1><p>' + esc(err.message) + '</p>';
-            res.status(status).type('html').send(renderPage({ title: 'Catalog', body, viewer: req.viewer, config, path: req.originalUrl, css: ['css/catalog.css'] }));
+            res.status(status).type('html').send(renderPage({ title: status === 404 ? 'Not in the catalog' : 'Catalog', body, viewer: req.viewer, config, path: req.originalUrl, css: ['css/catalog.css'], styles: ['kit.css'] }));
         }
     };
     router.get('/', view(async (req, res) => page(req, res, await views.index(req.query))));
