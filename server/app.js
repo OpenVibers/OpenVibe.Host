@@ -46,7 +46,7 @@ const DASHBOARD_CSP_HEADER = Object.entries({
     'img-src': ["'self'", 'data:', 'https:'],
     // The navbar's Messages count asks Chat (openvibe-shared 4.130.0).
     'connect-src': ["'self'", 'https://openvibe.chat', 'https://openvibe.network', 'https://openvibe.events', 'https://cloudflareinsights.com'],
-    'frame-src': ["'self'", 'https://openvibe.network'],
+    'frame-src': ["'self'", 'https://openvibe.network', 'https://openvibe.chat'],
     'frame-ancestors': ["'none'"], 'object-src': ["'none'"], 'base-uri': ["'self'"],
     'form-action': ["'self'", 'https://openvibe.network'],
 }).map(([k, v]) => `${k} ${v.join(' ')}`).join('; ');
