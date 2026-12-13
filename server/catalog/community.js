@@ -1,6 +1,13 @@
 'use strict';
 
-const { serviceAuth, http } = require('openvibe-contracts');
+/**
+ * Comments on Host's catalog are OpenVibe.Community threads. Reads and thread visibility go through openvibe-sdk/community
+ * (12-13, plan 10r(b): every site's comment threads through the one shared client); thread ids stay in Host's store
+ * through openvibe-publishing/discussion.
+ */
+const { serviceAuth } = require('openvibe-contracts');
+const { createClient } = require('openvibe-sdk/core');
+const { createCommunityClient } = require('openvibe-sdk/community');
 const { createDiscussionClient } = require('openvibe-publishing/discussion');
 
 function createCommunity({ store, config, fetchImpl = globalThis.fetch, log = console }) {
@@ -15,15 +22,17 @@ function createCommunity({ store, config, fetchImpl = globalThis.fetch, log = co
     const client = enabled ? createDiscussionClient({ communityUrl: base, tokenClient: writeTokens, fetchImpl }) : null;
     const key = (type, id) => `${type}:${id}`;
 
-    async function call(method, path, { token, body, ctx } = {}) {
-        const headers = { Accept: 'application/json', ...(ctx ? http.outboundHeaders(ctx) : {}) };
-        if (token) Object.assign(headers, await token.authHeaders());
-        if (body) headers['Content-Type'] = 'application/json';
-        const res = await fetchImpl(`${base}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(4000) });
-        const data = await res.json().catch(() => null);
-        if (res.status === 401 && token && token.invalidate) token.invalidate();
-        if (!res.ok) throw new Error((data && (data.detail || data.error)) || `Community answered ${res.status}`);
-        return data;
+    // The SDK's Community client: anonymous for public reads, the moderate token to hide or show a thread.
+    const sdk = (token) => createCommunityClient(createClient({
+        baseUrls: { community: base }, autoDiscover: false, retries: 0, timeoutMs: 4000, fetch: fetchImpl,
+        getToken: token ? async () => String((await token.authHeaders()).Authorization || '').replace(/^Bearer\s+/i, '') || null : async () => null,
+        ...(token && token.invalidate ? { invalidateToken: () => token.invalidate() } : {}),
+    }));
+    const anon = enabled ? sdk(null) : null;
+    const moderator = modTokens ? sdk(modTokens) : null;
+    async function call(fn) {
+        try { return await fn(); }
+        catch (e) { const err = new Error((e && (e.detail || e.message)) || 'Community did not answer'); err.status = Number(e && e.status) || 503; throw err; }
     }
 
     return {
@@ -39,14 +48,15 @@ function createCommunity({ store, config, fetchImpl = globalThis.fetch, log = co
             return out.threadId;
         },
         async readThread(threadId, ctx) {
-            return await call('GET', `/api/v1/comments/threads/${encodeURIComponent(threadId)}`, { ctx });
+            if (!anon) { const e = new Error('comments are not configured'); e.status = 503; throw e; }
+            return await call(() => anon.comments.get(threadId));
         },
         async setThreadVisibility(type, id, visibility) {
             if (!enabled) return false;
             const known = await store.discussion.get(key(type, id));
             if (!known) return false;
             try {
-                await call('PUT', `/api/v1/comments/threads/${encodeURIComponent(known.threadId)}/visibility`, { token: modTokens, body: { visibility } });
+                await call(() => moderator.comments.visibility(known.threadId, visibility));
                 return true;
             } catch (err) {
                 log.warn(`[Host] could not set ${type} ${id} discussion ${visibility}: ${err.message}`);
