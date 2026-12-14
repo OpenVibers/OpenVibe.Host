@@ -77,6 +77,14 @@ const item = (key, title, { published = '2026-09-20T10:00:00Z', summary = null, 
             assert.strictEqual((await t.api('GET', '/api/v1/catalog/offers?source=lowendbox-posts')).json().offers.length, 1);
             assert.strictEqual((await t.api('GET', '/api/v1/catalog/offers?currency=USD&max_monthly=1.5')).json().offers.length, 1);
             assert.strictEqual((await t.api('GET', '/api/v1/catalog/offers?source=elsewhere')).status, 422);
+            // 12-13 (UI note #926): a shared link's own tags and OpenVibe's page parameters are not filters; any other key still is.
+            const shared = await t.api('GET', '/api/v1/catalog/offers?ov-try=bright&ov-qa-width=1280&utm_source=x&fbclid=y');
+            assert.strictEqual(shared.status, 200, shared.text.slice(0, 200));
+            assert.strictEqual(shared.json().offers.length, newest.length);
+            assert.strictEqual((await t.api('GET', '/api/v1/catalog/offers?colour=red')).status, 422, 'an unknown filter is still refused');
+            const preview = await t.api('GET', '/catalog/offers?ov-try=bright');
+            assert.strictEqual(preview.status, 200);
+            assert.doesNotMatch(preview.text, /Invalid filter/, 'the theme preview opens the page');
         });
         await check('the page and the front page show them; a price sort without a currency uses USD on the page', async () => {
             const page = await t.api('GET', '/catalog/offers');

@@ -1,4 +1,5 @@
 'use strict';
+const { passThrough } = require('./share-params');
 /**
  * Domain prices in the catalog (migrations/0011_catalog_domains.sql, server/catalog/domains.js): one row per registrar
  * and TLD, applied from Sources items; the TLD table, a TLD's page and the cheapest price for a list of endings.
@@ -80,7 +81,7 @@ function createDomainStore({ store, announce = () => {} }) {
     /** The TLD table: the cheapest price at any registrar for each TLD, filtered and sorted. */
     async function list(query = {}) {
         const allowed = new Set(['q', 'kind', 'sort', 'registrar', 'cursor']);
-        for (const k of Object.keys(query)) if (!allowed.has(k) || Array.isArray(query[k])) invalid(`Invalid filter: ${k}`);
+        for (const k of Object.keys(query)) if (!passThrough(k) && (!allowed.has(k) || Array.isArray(query[k]))) invalid(`Invalid filter: ${k}`);
         const sort = query.sort || 'popular';
         if (!SORTS[sort]) invalid('Invalid sort');
         if (query.kind && !KINDS[query.kind]) invalid('Invalid kind');
