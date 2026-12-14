@@ -1,4 +1,5 @@
 'use strict';
+const { passThrough } = require('./share-params');
 /**
  * Benchmarks people run on their own servers (migrations/0012_catalog_benchmarks.sql). A signed-in person asks for a
  * one-time link naming the provider (and plan) they are testing; YABS (Yet Another Bench Script, `-s <url>`) posts its
@@ -148,7 +149,7 @@ function createBenchmarks({ store, baseUrl }) {
 
     async function list(query = {}) {
         const allowed = new Set(['sort', 'provider', 'plan', 'cursor']);
-        for (const k of Object.keys(query)) if (!allowed.has(k) || Array.isArray(query[k])) invalid(`Invalid filter: ${k}`);
+        for (const k of Object.keys(query)) if (!passThrough(k) && (!allowed.has(k) || Array.isArray(query[k]))) invalid(`Invalid filter: ${k}`);
         const sort = query.sort || 'new';
         if (!SORTS[sort]) invalid('Invalid sort');
         const offset = query.cursor == null || query.cursor === '' ? 0 : Number(query.cursor);

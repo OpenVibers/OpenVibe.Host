@@ -1,4 +1,5 @@
 'use strict';
+const { passThrough } = require('./share-params');
 
 const { newId } = require('../ids');
 const { ApiError } = require('../http/errors');
@@ -182,7 +183,7 @@ function createCatalog({ store, community = null, log = console, indexnow = null
         price_amount: o.price_amount == null ? null : Number(o.price_amount), price_monthly: o.price_monthly == null ? null : Number(o.price_monthly) });
     async function offers(query = {}) {
         const allowed = new Set(['sort', 'currency', 'max_monthly', 'source', 'priced', 'cursor']);
-        for (const k of Object.keys(query)) if (!allowed.has(k) || Array.isArray(query[k])) invalid(`Invalid filter: ${k}`);
+        for (const k of Object.keys(query)) if (!passThrough(k) && (!allowed.has(k) || Array.isArray(query[k]))) invalid(`Invalid filter: ${k}`);
         const sort = query.sort || 'new';
         if (!OFFER_SORTS[sort]) invalid('Invalid sort');
         if (sort === 'price' && !query.currency) invalid('Sorting by price needs a currency: prices are never converted');
@@ -215,7 +216,7 @@ function createCatalog({ store, community = null, log = console, indexnow = null
     };
     async function plans(query = {}) {
         const allowed = new Set(['kind', 'min_vcpu', 'min_ram_mb', 'min_disk_gb', 'max_price', 'currency', 'location', 'provider', 'sort', 'cursor']);
-        for (const k of Object.keys(query)) if (!allowed.has(k) || Array.isArray(query[k])) invalid(`Invalid filter: ${k}`);
+        for (const k of Object.keys(query)) if (!passThrough(k) && (!allowed.has(k) || Array.isArray(query[k]))) invalid(`Invalid filter: ${k}`);
         const sort = query.sort || 'price';
         // A plan with no monthly price (none stated, or a per-GB storage rate) and a stale price sort after every plan
         // a comparison may count, so the head of a price order is always a fresh monthly price.
