@@ -150,6 +150,7 @@ function fakeRegistry() {
             assert.match(front.text, /action="https:\/\/openvibe\.domains\/search"/, 'the check asks Domains');
             assert.match(front.text, /href="https:\/\/openvibe\.domains\/tld"/);
             const map = (await t.api('GET', '/sitemap.xml')).text;
+            for (const p of ['/catalog/offers', '/updates']) assert.ok(map.includes(`/${p.slice(1)}</loc>`), `${p} is in the sitemap (12-15)`);
             assert.doesNotMatch(map, /\/catalog\/domains<\/loc>/, 'domain prices are in OpenVibe.Domains\' sitemap');
             assert.ok(!map.includes('/catalog/domains/co.uk</loc>'), 'a TLD page is OpenVibe.Domains\'s, not Host\'s');
             assert.match((await t.api('GET', '/robots.txt')).text, /Disallow: \/catalog\/domains\/check/);
