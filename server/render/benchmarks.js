@@ -129,7 +129,7 @@ function issued(l) {
 }
 
 function summaryBlock(s, { href, label }) {
-    if (!s || !s.count) return `<section class="hb-summary" aria-label="Benchmarks"><h2>Benchmarks</h2><p class="hc-dim">No one has posted a benchmark of ${esc(label)} yet. ${link('/catalog/benchmarks/new', 'Run one on your server')}.</p></section>`;
+    if (!s || !s.count) return `<section class="hb-summary" aria-label="Benchmarks"><h2>Benchmarks</h2><p class="hc-dim">No one has posted a benchmark for this plan yet. ${link('/catalog/benchmarks/new', 'Run one on your server')}.</p></section>`;
     return `<section class="hb-summary" aria-label="Benchmarks"><h2>Benchmarks</h2>
 <p>${esc(String(s.count))} result${s.count === 1 ? '' : 's'} from people running ${esc(label)}. Medians: ${s.gb_single != null ? `Geekbench ${esc(String(s.gb_version || ''))} <strong>${esc(s.gb_single.toLocaleString('en'))}</strong> single, <strong>${esc((s.gb_multi || 0).toLocaleString('en'))}</strong> multi` : 'no Geekbench run'}${s.disk_4k_iops != null ? `; disk <strong>${esc(s.disk_4k_iops.toLocaleString('en'))}</strong> 4k IOPS` : ''}.</p>
 <p>${link(href, `See every result ${arrowRight}`)} · ${link('/catalog/benchmarks/new', 'Add yours')}</p></section>`;
