@@ -20,7 +20,7 @@ const NAV_LINKS = () => [
     { label: 'Compare', href: '/catalog', icon: 'fa-chart-line' },
     { label: 'Domains', href: 'https://openvibe.domains/', icon: 'fa-globe' },
     { label: 'Offers', href: '/catalog/offers', icon: 'fa-tag' },
-    { label: 'Console', href: '/console', icon: 'fa-gauge-high' },
+    { label: 'Hosting console', href: '/console', icon: 'fa-gauge-high' },
     { label: 'Benchmarks', href: '/catalog/benchmarks', icon: 'fa-gauge-high', more: true },
     { label: 'Promotions', href: '/catalog/promos', icon: 'fa-ticket', more: true },
 ];

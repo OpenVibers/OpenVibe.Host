@@ -14,7 +14,7 @@
   padding: 1rem; margin: 0 0 1.25rem; border: 1px solid var(--hs-line); border-radius: 12px; background: var(--hs-card); }
 .hc-filters label { gap: .3rem; font-size: 13px; color: var(--hs-muted); }
 .hc-filters label span { font-weight: 600; }
-.hc-filters input, .hc-filters select { width: 100%; box-sizing: border-box; min-height: 2.4rem; color: var(--hs-fg); background: var(--hs-bg); }
+.hc-filters input, .hc-filters select { width: 100%; box-sizing: border-box; min-height: 2.75rem; color: var(--hs-fg); background: var(--hs-bg); }
 .hc-filter-actions { display: flex; align-items: center; gap: .75rem; }
 .hc-filter-actions button { min-height: 2.4rem; font-weight: 600; background: var(--accent-strong, #2563eb); color: var(--on-accent-strong, #fff); }
 .hc-reset { font-size: 14px; color: var(--hs-muted); }
