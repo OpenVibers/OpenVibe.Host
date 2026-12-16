@@ -312,7 +312,7 @@ async function createApp(opts = {}) {
             res.type('html').send(renderPage(o));
         } catch (err) { next(err); }
     });
-    app.use((req, res) => req.path.startsWith('/api/') ? contracts.http.sendProblem(res, 404, 'route.not_found', { detail: 'Not found', ctx: req.ov }) : res.status(404).type('html').send(renderPage({ title: 'Not found', body: '<h1>Not found</h1>', config, path: req.originalUrl })));
+    app.use((req, res) => req.path.startsWith('/api/') ? contracts.http.sendProblem(res, 404, 'route.not_found', { detail: 'Not found', ctx: req.ov }) : res.status(404).type('html').send(renderPage({ title: 'Not found', body: '<h1>Not found</h1><p>That address is not a page on OpenVibe.Host. It may have moved, or the link may be mistyped.</p><p><a href="/catalog">Browse hosting offers</a> · <a href="/">Go to Host home</a></p>', config, path: req.originalUrl })));
     app.use((err, req, res, _next) => {
         log.error('[Host]', err && err.stack ? err.stack : err);
         if (res.headersSent) return;
