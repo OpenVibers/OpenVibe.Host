@@ -516,6 +516,7 @@ function front({ plans, providers, promos: live, stats, offers: recent = [], dom
     const servers = plans.filter((p) => p.vcpu != null && Number(p.price_monthly) > 0 && !isStale(p.checked_at, now));
     const aside = servers.length ? `<div class="hc-aside" aria-label="Lowest prices right now">
 <p class="hc-aside-h">Cheapest servers with a published price</p>
+<p class="hc-aside-note">Plans with a published monthly price, a listed vCPU count and a fresh price check; provider offers without one are on Compare.</p>
 <ol>${servers.slice(0, 5).map((p) => `<li>${link(`/catalog/plans/${encodeURIComponent(p.id)}`, `<span>${esc(p.provider_name)} <b>${esc(p.name)}</b></span><span class="hc-aside-spec">${[p.vcpu != null ? `${num(p.vcpu)} vCPU` : null, bytesMb(p.ram_mb)].filter(Boolean).map(esc).join(' · ')} · ${esc(termText(p))} · ${esc(renewText(p))}</span><strong>${esc(money(p.price_monthly, p.currency))}</strong>`)}</li>`).join('')}</ol>
 <p class="hc-aside-foot">Checked ${esc(day(stats.lastChecked) || '')} · ${link('/catalog', 'compare all')}</p>
 </div>` : '';
