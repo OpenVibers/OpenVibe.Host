@@ -98,7 +98,7 @@ const linode = (time = '2026-09-22T11:00:00Z') => ({ id: `itm_${'1'.repeat(26)}`
             assert.match(one.text, /noindex/);
             assert.doesNotMatch(one.text, /Remove this result/, 'a stranger gets no remove button');
             const planPage = await t.api('GET', `/catalog/plans/${plan.id}`);
-            assert.match(planPage.text, /1 result from people running Linode Linode 4 GB\. Medians: Geekbench 6 <strong>1,350<\/strong> single/);
+            assert.match(planPage.text, /1 result from people running Linode 4 GB\. Medians: Geekbench 6 <strong>1,350<\/strong> single/);
             assert.match((await t.api('GET', '/catalog/providers/linode')).text, /4 GB|1 result from people running Linode/);
             assert.strictEqual((await t.api('GET', '/api/v1/catalog/benchmarks?provider=linode')).json().benchmarks.length, 1);
             assert.strictEqual((await t.api('GET', '/api/v1/catalog/benchmarks?sort=fastest')).status, 422);
