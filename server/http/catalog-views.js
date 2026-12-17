@@ -118,8 +118,10 @@ function createCatalogViews({ catalog, benchmarks, community, config, log = cons
 
     async function plan(id, ctx) {
         const p = await catalog.plan(id);
-        const [discussion, bench] = await Promise.all([discussionFor(ctx, 'plan', p, p.provider_name + ' ' + p.name), benchmarks.summary({ planId: p.id })]);
-        const benchHtml = renderBench.summaryBlock(bench, { href: '/catalog/benchmarks?plan=' + encodeURIComponent(p.id), label: p.provider_name + ' ' + p.name });
+        // A provider often already puts its name in the plan name (Linode 300GB): do not print it twice (#1520/#2167).
+        const planLabel = p.name.startsWith(p.provider_name + ' ') ? p.name : p.provider_name + ' ' + p.name;
+        const [discussion, bench] = await Promise.all([discussionFor(ctx, 'plan', p, planLabel), benchmarks.summary({ planId: p.id })]);
+        const benchHtml = renderBench.summaryBlock(bench, { href: '/catalog/benchmarks?plan=' + encodeURIComponent(p.id), label: planLabel });
         // The description repeats the page's price only when the row states a monthly price; a per-GB rate or an
         // unpublished price is named as such, never as "$0.00 a month" (market outcome 8).
         const price = Number(p.price_monthly);
@@ -127,11 +129,11 @@ function createCatalogViews({ catalog, benchmarks, community, config, log = cons
             ? (isStorageRate(p) ? `${render.money(price, p.currency, 4)} a GB a month` : `${render.money(price, p.currency)} a month`)
             : 'price not published';
         return {
-            title: p.provider_name + ' ' + p.name,
+            title: planLabel,
             body: render.plan(p, discussion, { baseUrl, watchUrl, extra: benchHtml }),
             styles: ['kit.css', 'kit-data.css'], scripts: ['kit-data-web.js'],
             indexable: true,
-            description: p.provider_name + ' ' + p.name + ': ' + priceText + ', with its specifications, price per resource and price history.',
+            description: planLabel + ': ' + priceText + ', with its specifications, price per resource and price history.',
             jsonLd: render.jsonLd.plan(baseUrl, p),
         };
     }
