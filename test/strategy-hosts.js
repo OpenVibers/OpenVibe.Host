@@ -385,4 +385,4 @@ function networkHost() {
     return host;
 }
 
-module.exports = { liveHost, liveEntry, openreHost, toolsHost, sitesHost, gamesHost, networkHost, LIVE_SOCKET, SECRET };
+module.exports = { releaseLayoutHost, liveHost, liveEntry, openreHost, toolsHost, sitesHost, gamesHost, networkHost, LIVE_SOCKET, SECRET };

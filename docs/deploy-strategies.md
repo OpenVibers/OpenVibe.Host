@@ -43,6 +43,13 @@ Repository wrappers call `ovhost plan`, `ovhost deploy`, or `ovhost rollback` fo
 5. Install where needed (per package, or once for a workspace), verify every dependency resolves, build,
    **preflight**, install repo vhosts behind `nginx -t`, install unit files (`installUnits` or
    `--install-units`), back up databases on a schema change, protected sessions again.
+   For a Network restart, ovhost runs `npm run username:preflight` from a temporary detached
+   worktree of the exact target SHA, not the serving package or a moving branch. It sits under
+   the dependency-checked checkout so Node resolves its installed modules even with `PrivateTmp`.
+   A sandboxed transient service runs as the Network user with the regular protected environment
+   file and checks the migration database read-only. The worktree is removed on success or
+   failure. Targets predating both the npm script and the check file need no check; a partial
+   pair blocks the restart.
 6. Any failure in 5 restores the checkout, its dependencies **and rebuilds** (a build writes what is served);
    nothing restarted (exit 2).
 7. Restart the units (plus unit files matching `unitsMatch`), wait for readiness (`ready.release`,
@@ -65,7 +72,9 @@ Repository wrappers call `ovhost plan`, `ovhost deploy`, or `ovhost rollback` fo
 3. Static-only change (nothing outside `noRestartPaths`, no unit file changed): switch `current` (a new link
    renamed over the old one), wait `release.settleSeconds`, the ready URL must answer, else switch back
    (exit 3).
-4. Otherwise: protected sessions (a refusal removes the prepared release), a backup on a schema change,
+4. Otherwise: for Network, run the same read-only check in the prepared worktree before activation,
+   verifying its HEAD and clean tracked files even after `--prepare-only`. Then protected sessions
+   (a refusal removes the prepared release), a backup on a schema change,
    switch `current`, install the release's unit files (`unitSources` are paths inside the release), restart,
    readiness. Not ready: switch back, reinstall the previous release's unit files, restart (exit 3, or 4).
 5. **The socket rule** (Live): pid 1 must hold the socket unit's listener (`ss`, the service port or
