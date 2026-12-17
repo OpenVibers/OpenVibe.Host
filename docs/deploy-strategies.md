@@ -43,6 +43,9 @@ Repository wrappers call `ovhost plan`, `ovhost deploy`, or `ovhost rollback` fo
 5. Install where needed (per package, or once for a workspace), verify every dependency resolves, build,
    **preflight**, install repo vhosts behind `nginx -t`, install unit files (`installUnits` or
    `--install-units`), back up databases on a schema change, protected sessions again.
+   Network also runs the candidate's tracked `npm run username:preflight` in a transient service
+   as Network's configured service account, using the regular protected environment file. It
+   checks the migration database read-only; a failure leaves the existing service running.
 6. Any failure in 5 restores the checkout, its dependencies **and rebuilds** (a build writes what is served);
    nothing restarted (exit 2).
 7. Restart the units (plus unit files matching `unitsMatch`), wait for readiness (`ready.release`,

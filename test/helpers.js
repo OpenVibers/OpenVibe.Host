@@ -94,9 +94,17 @@ function inventoryDoc() {
     };
 }
 
-function scenario() {
+function scenario({ network = false } = {}) {
     const host = createFakeHost();
     const doc = inventoryDoc();
+    if (network) doc.services.network = {
+        repo: '/opt/openvibe.network',
+        units: ['openvibe-network.service'],
+        envFile: '/etc/openvibe/network.env',
+        port: 4000,
+        ready: { url: 'http://127.0.0.1:4000/api/ready' },
+        lifecycle: lifecycleDoc(),
+    };
     host.put('/etc/openvibe/host.json', JSON.stringify(doc, null, 2), { mode: 0o640, owner: 'root' });
     const inv = normalise(doc);
     host.inv = inv;
@@ -128,6 +136,15 @@ function scenario() {
         }
         repoFor[id] = repo;
         return repo;
+    }
+
+    if (network) {
+        service('network', {
+            'package.json': pkgJson('openvibe-network', ['express']),
+            'server/index.js': 'network();',
+        }, ['.']);
+        host.put('/etc/openvibe/network.env', `DATABASE_DIRECT_URL=${SECRET}
+`, { mode: 0o600 });
     }
 
     service('live', {
@@ -183,6 +200,7 @@ function scenario() {
         if (!u || u.active !== 'active') return { status: 502 };
         return host.badShas.has(u.runningSha) ? { status: 503, body: { status: 'not_ready' } } : { status: 200, body: { status: 'ready', realtime_connections: host.sseConnections } };
     };
+    if (network) host.http.set('http://127.0.0.1:4000/api/ready', readyFor('openvibe-network.service'));
     host.http.set('http://127.0.0.1:3000/api/ready', readyFor('openvibe-live.service'));
     host.http.set('http://127.0.0.1:3000/api/streams', () => ({ status: 200, body: { streams: host.liveStreams } }));
     host.http.set('http://127.0.0.1:4100/healthz', readyFor('openvibe-media.service'));
