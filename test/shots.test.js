@@ -107,5 +107,79 @@ runTests([
         assert.deepStrictEqual(media.removed, ['med_old']);
         assert.strictEqual(r.pruned, 1);
         assert.ok(media.objects.some((o) => o.id === 'med_fresh'), 'the young shot stays');
+    }),
+
+    test('new shots are WebP at quality 80 and at the viewport pixel size', async () => {
+        const fs = require('fs');
+        const path = require('path');
+        const { FORMAT, QUALITY } = require('../lib/shots');
+        assert.strictEqual(FORMAT, 'webp');
+        assert.strictEqual(QUALITY, 80);
+        const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'shots-capture.js'), 'utf8');
+        assert.ok(/Page\.captureScreenshot/.test(source) && /quality: Number\(arg\('quality'\)\) \|\| 80/.test(source) && /\.webp/.test(source));
+        const { encodeWebp } = require('../lib/shots-reencode');
+        let args = null;
+        const out = encodeWebp(Buffer.from('png'), { quality: 80, exec: (bin, a) => { args = [bin, ...a]; const i = a.indexOf('-o'); require('fs').writeFileSync(a[i + 1], Buffer.from('webp')); } });
+        assert.strictEqual(String(out), 'webp');
+        assert.deepStrictEqual(args.slice(0, 4), ['cwebp', '-quiet', '-q', '80'], 'quality 80; no resize flags, so the pixel size is unchanged');
+        assert.ok(!args.some((a) => /resize|crop|scale/i.test(a)));
+
+        const host = site({ pages: ['/'] });
+        const media = fakeMedia();
+        const seen = [];
+        const upload = media.uploadPng.bind(media);
+        media.uploadPng = async (o) => { seen.push(o); return upload(o); };
+        await shots(host.ctx(), { services: ['live'], media, capture: fakeCapture('webp-bytes'), now: Date.parse('2026-11-06T12:00:00Z'), paceMs: 0 });
+        assert.ok(seen.every((o) => o.mime === 'image/webp' && o.metadata.format === 'webp' && o.metadata.quality === 80));
+    }),
+
+    test('retention keeps the newest N per site and day plus the latest shot of each page and viewport forever', async () => {
+        const { expired } = require('../lib/shots');
+        const shot = (id, at, service = 'live', path = '/', viewport = 'phone') => ({
+            id, metadata: { service, path, viewport, captured_at: new Date(at).toISOString() },
+        });
+        const t = Date.parse('2026-11-06T12:00:00Z');
+        const sameDay = [0, 1, 2, 3, 4, 5].map((i) => shot(`d${i}`, t - i * 3600000));
+        const pruned = expired(sameDay, t, { keepPerSiteDay: 4 }).map((o) => o.id);
+        assert.deepStrictEqual(pruned.sort(), ['d4', 'd5'], 'only the newest four of the site and day survive, latest always included');
+        const otherSite = shot('other', t - 2 * 3600000, 'blog');
+        assert.ok(!expired([...sameDay, otherSite], t, { keepPerSiteDay: 4 }).some((o) => o.id === 'other'), 'the cap is per site');
+        const ancientLatest = shot('ancient-latest', t - 40 * 24 * 3600000);
+        const ancientOld = shot('ancient-old', t - 40 * 24 * 3600000 - 3600000);
+        const gone = expired([ancientLatest, ancientOld], t, { keepPerSiteDay: 4 }).map((o) => o.id);
+        assert.ok(!gone.includes('ancient-latest'), 'the latest shot of a page and viewport is kept forever');
+        assert.ok(gone.includes('ancient-old'), 'an older shot beyond the retention is pruned');
+        const apply = await (async () => {
+            const host = site({ pages: ['/'] });
+            const old = { id: 'old', metadata: { service: 'live', path: '/', viewport: 'phone', captured_at: new Date(t - 40 * 24 * 3600000).toISOString() } };
+            const media = fakeMedia([old]);
+            const r = await shots(host.ctx(), { services: ['live'], media, capture: async (targets) => ({ shots: targets.map((x) => ({ ...x, data: Buffer.from('webp'), hash: 'h' })) }), now: t, paceMs: 0 });
+            return { removed: media.removed, pruned: r.pruned };
+        })();
+        assert.deepStrictEqual(apply.removed, ['old'], 'an old shot is pruned when a newer one exists');
+        assert.strictEqual(apply.pruned, 1);
+    }),
+
+    test('the one-off re-encode dry-run reports bytes freed and writes nothing; apply uploads WebP then removes the PNG', async () => {
+        const { reencode } = require('../lib/shots-reencode');
+        const png = Buffer.alloc(100, 1);
+        const webp = Buffer.alloc(30, 2);
+        const objects = [{ id: 'med_png', mime_type: 'image/png', size_bytes: 100, metadata: { service: 'live', path: '/', viewport: 'phone', format: 'png' } }];
+        const media = {
+            uploads: [], removed: [],
+            async listAll() { return objects.slice(); },
+            async download(id) { assert.strictEqual(id, 'med_png'); return png; },
+            async uploadPng(o) { this.uploads.push(o); },
+            async remove(id) { this.removed.push(id); },
+        };
+        const dry = await reencode({ media, dryRun: true, encode: async () => webp });
+        assert.deepStrictEqual([dry.converted, dry.before, dry.after, dry.freed], [1, 100, 30, 70]);
+        assert.strictEqual(media.uploads.length + media.removed.length, 0, 'dry run writes nothing');
+        const real = await reencode({ media, dryRun: false, encode: async () => webp });
+        assert.strictEqual(real.converted, 1);
+        assert.strictEqual(media.uploads.length, 1);
+        assert.strictEqual(media.uploads[0].mime, 'image/webp');
+        assert.strictEqual(media.uploads[0].metadata.format, 'webp');
+        assert.deepStrictEqual(media.removed, ['med_png'], 'the PNG is removed only after the WebP upload');
     })
 ]);

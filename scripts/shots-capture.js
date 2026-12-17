@@ -1,7 +1,7 @@
 'use strict';
 /**
  * The capture itself (plan L9, devblog §3.3), run by ovhost shots as the unprivileged ovcheck account:
- * Chrome opens each page at each viewport, dark and without animations, and writes a PNG.
+ * Chrome opens each page at each viewport, dark and without animations, and writes a WebP (quality 80 at the viewport size).
  *
  *   node scripts/shots-capture.js --targets <file.json> --out <dir>
  *
@@ -65,8 +65,8 @@ function arg(name) {
                 await page.goto(`${t.origin}${t.path}`, { quietMs: 1200, maxMs: 20000 });
                 await page.evaluate(PREPARE);
                 await sleep(1200);
-                const shot = await page.send('Page.captureScreenshot', { format: 'png', mask: [{ selector: MASK_SELECTOR }] });
-                const file = path.join(out, `${safe(t.service)}__${safe(t.path)}__${safe(t.viewport)}.png`);
+                const shot = await page.send('Page.captureScreenshot', { format: arg('format') || 'webp', quality: Number(arg('quality')) || 80, mask: [{ selector: MASK_SELECTOR }] });
+                const file = path.join(out, `${safe(t.service)}__${safe(t.path)}__${safe(t.viewport)}.webp`);
                 fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
                 shots.push({ service: t.service, path: t.path, viewport: t.viewport, width: t.width, height: t.height, file });
             } catch (err) {
