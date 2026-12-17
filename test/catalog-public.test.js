@@ -52,7 +52,7 @@ const { boot, check, done } = require('./helpers/boot');
             assert.match(plans.text, /<span class="hc-term">Monthly<\/span>/);
             assert.match(plans.text, /<span class="hc-term">term not published<\/span>/, 'a plan with no term says so');
             const front = await t.api('GET', '/'); assert.strictEqual(front.status, 200);
-            assert.match(front.text, /Cheapest servers right now/); assert.match(front.text, /\$4\.00/, 'the cheapest plan is on the front page');
+            assert.match(front.text, /Cheapest servers with a published price/); assert.match(front.text, /\$4\.00/, 'the cheapest plan is on the front page');
             assert.match(front.text, /css\/catalog\.css\?v=/);
             assert.ok(!/\$0\.00(?!\d)/.test(front.text), 'the home never prints $0.00 for an unknown price');
             assert.match(front.text, /<span class="hc-term">Monthly<\/span>/);
