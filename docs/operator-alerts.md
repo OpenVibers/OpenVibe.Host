@@ -7,6 +7,34 @@ of each release, the sign-in canary of every site ([auth-health.md](auth-health.
 every service ([ready-health.md](ready-health.md)) and the relay itself. Until 2026-09-26 nothing
 delivered them.
 
+## Seven-day CPU and event-loop comparison; batch placement (2026-12-19)
+
+Read the local Prometheus API on `openvibe-ovh` without credentials or customer
+fields. The seven-day sample window was 2026-12-12 13:29:40 through 2026-12-19
+13:29 UTC; the live service's p99 series had 20,160 samples (one per minute).
+
+- Host CPU utilization averaged **41.8%** over the seven days. The highest
+  five-minute sampled utilization was **99.96%**. This is host-level utilization,
+  not a per-process allocation or proof of spare capacity.
+- Per-service `nodejs_eventloop_lag_seconds` summaries show a largest observed
+  p99 of **4.13 s** (`report`) and a largest single lag sample of **21.45 s**
+  (`design`). These are worst values in the window, not averages. The `live`
+  service's largest p99 was **0.30 s**; its largest lag sample was **0.63 s**.
+- Queries used `avg_over_time((1 - avg by (instance)(rate(node_cpu_seconds_total{mode="idle"}[5m])))[7d:5m])`,
+  corresponding `max_over_time` for host CPU, and `max_over_time` over the
+  `stat="p99"` and `stat="max"` event-loop series.
+
+The measurements show burst saturation and occasional severe event-loop delay;
+keep variable batch work away from production request-serving processes.
+
+| Work | Primary placement | Fallback | Guard |
+|---|---|---|---|
+| VOD/clip transcription | Shared Run node, Parakeet, as in Live #960 | The existing local transcription fallback on that node; if both paths fail, retain the job for retry rather than moving it to the production Host | Background queue; cap concurrency and yield to live inference. Host is not a transcription fallback. |
+| Build and test | GitHub Actions reusable Linux workflow (`.github/workflows/ci.yml`) | Retry on the hosted runner; if unavailable, leave queued for a later runner. No production-host fallback is approved or evidenced. | Keep build/test outside production. The Nov 17 unit comments describe a four-core host; the Dec 19 live check reports 12 logical CPUs. Any future self-hosted runner needs an isolated non-production worker and resource limits. |
+
+This matrix records placement and failure behavior; it does not add a new
+runner or change transcription routing.
+
 ## The path
 
 ```
