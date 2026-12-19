@@ -1,5 +1,24 @@
 # Operator alerts
 
+## Production rotation and disk threshold check (2026-12-19)
+
+Read-only check on `openvibe-ovh` at 2026-12-19 13:24 UTC:
+
+- `/` and `/var/log` are on the same `/dev/md3` filesystem: 429,330,568 KiB total,
+  316,942,700 KiB used, 90,505,604 KiB available (78% used; about 21.1% free).
+- `logrotate.timer` is active with next trigger 2026-12-20 00:49:38 UTC. The last
+  `logrotate.service` run was 2026-12-19 00:39:09 UTC and completed successfully
+  (`Result=success`, exit status 0). `/etc/logrotate.d/nginx` rotates daily, keeps
+  14 archives, and compresses them. The host has logrotate stanzas for system,
+  PostgreSQL, Redis/Valkey, Prometheus, and Nginx logs. This proves the scheduler
+  and listed policies, not that every application writes only to managed paths.
+- The live `/etc/prometheus/rules/openvibe.yml` `DiskAlmostFull` rule fires below
+  **10%** free for 10 minutes; `promtool check rules` reports 34 rules valid. This
+  does not meet the requested 15% threshold. The rule in this PR is raised to 15%;
+  production remains at 10% until the change is deployed and rechecked.
+
+This is an operational check, not a disk cleanup or a production mutation.
+
 Roadmap WS-H task 11. The host's Prometheus evaluates the rules in
 [deploy/prometheus/openvibe-rules.yml](../deploy/prometheus/openvibe-rules.yml): targets down, error
 rates, disk and memory, backups, deploy drift, the developer path, the Tools job proof, the browser check
