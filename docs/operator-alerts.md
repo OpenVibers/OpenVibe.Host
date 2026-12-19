@@ -106,3 +106,24 @@ sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl r
 
 Network grants the `host` principal `network.operator.alert` (Network `server/identity/principals.js`), and the
 relay uses the same credentials as release notifications, from `/etc/openvibe/host.env`.
+
+## Production host and execution placement (2026-12-19)
+
+Read-only inventory of production host `ov-hil1`: Ubuntu 26.04.1 LTS, kernel 7.0.0-43-generic, x86_64,
+Intel Xeon E5-1650 v4 at 3.60 GHz, 12 logical CPUs, 125.7 GiB RAM, and a 410 GiB root filesystem
+(303 GiB used, 87 GiB available; 78% used). `systemd-detect-virt` reports `none`. The kernel exposes
+cgroup v2 (`cgroup2fs`) with `cpuset`, `cpu`, `io`, `memory`, `pids`, `hugetlb`, `rdma`, `misc`, and
+`dmem` controllers. The one exposed thermal sensor, `x86_pkg_temp`, read 52.0°C during this snapshot;
+this is an instantaneous reading, not a sustained thermal test.
+
+| Execution surface | Observed workspace/cache and ceilings | Classes and placement evidence |
+|---|---|---|
+| Hosted Computer service | Working directory `/opt/openvibe.computer`; no Link node or per-job workspace/cache was found on this host. Its systemd cgroup is unlimited for CPU (`cpu.max=max 100000`) and memory (`memory.max=max`); `pids.max=143300`. | `openvibe-computer.service` active. Computer inventory/desktop placement is described by its service; it is not evidence of a local Link worker offer. |
+| Hosted Run service | Working directory `/opt/openvibe.run`; no Link node or per-job workspace/cache was found on this host. Its systemd cgroup is unlimited for CPU and memory; `pids.max=143300`. | `openvibe-run.service` active; `openvibe-nodes.service` inactive and no `openvibe-node`/Link worker service is installed. Therefore this host advertises no measured local worker classes. |
+| Link worker capability (documented contract) | A paired node keeps its workspace/config local. The worker advertises only enabled `function`, `code`, or `linux` classes declared in that local config and passing the boot-time sandbox/cgroup probe. Each job supplies wall, CPU, and memory limits; the worker also enforces process, I/O, and output limits. No production node exists here to verify an actual workspace root, cache path, per-job ceiling, or class offer. | Placement is driven by Run's resource offers; deployment plans #307/#437 describe desktop placement and egress. This is capability documentation, not proof that a host is currently eligible. |
+
+The workspace/cache/ceiling/class row is deliberately marked unconfigured for this host: production has no active
+Link node, so inventing a workspace path or claiming an execution class would be misleading. This inventory also
+does not refresh the historical Dell A/B labels in the systems plan; those machines still need direct inventory
+before they can be assigned workloads. The measured hosted CPU and memory ceilings are service-scope limits only,
+not a safe concurrency recommendation for arbitrary jobs.
