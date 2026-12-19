@@ -147,3 +147,18 @@ does not approve spending. The required second-engine DeepSeek research run fail
 402 `Insufficient Balance`; no balance was added and no API secret was exposed. Completing that required comparison
 needs the owner to decide whether to replenish the research account or waive that engine. See the live offers linked
 above for the built-in-search evidence used in this interim record.
+
+## ServerHost offer and observed CPU suitability (2026-12-19)
+
+The current [ServerHost Christmas VPS sale](https://serverhost.com/blackfriday/2026/ad.html) lists an 8 GB Linux
+KVM plan at **$55.99/year**, with **4 vCPUs, 120 GB NVMe**, and unmetered traffic over a shared 1 Gbps port. The
+same page lists 4 GB for $29.99/year (2 vCPUs, 60 GB NVMe) and 16 GB for $111.99/year (4 vCPUs, 240 GB NVMe).
+These are the provider's present sale-page claims, not a checkout receipt: stock/region, initial-vs-renewal price,
+CPU model, snapshot support, provisioning API, and replacement controls are not stated there or were not checked.
+The older $59.99/year 8 GB quote is not the current listed price.
+
+| Candidate | Evidence available on 2026-12-19 | Suitability decision |
+| --- | --- | --- |
+| ServerHost 8 GB KVM, $55.99/year | The current sale page is the provider's price/spec source. A LowEndTalk review thread includes a user-posted CPU history image covering roughly July 31–August 6, with visible CPU-steal variation, and another November thread includes a contributor's report of about 90% sustained steal on a “high-performance” plan. Neither provides raw samples tied to this current 8 GB SKU, location, or host node; they are cautionary community evidence, not a measurement of this exact candidate. | **Not accepted for CPU-bound or time-bounded work.** There is no OpenVibe-owned instance or same-SKU/region benchmark, and no measured estate provisioning/snapshot/replacement acceptance. Consider only after a disposable, time-bounded trial captures at least 24 hours of steal and workload throughput in the intended region, then verify snapshot restore and replacement acceptance. No trial was started and no purchase was made. |
+
+Sources: [ServerHost sale page](https://serverhost.com/blackfriday/2026/ad.html), [LowEndTalk ServerHost review and CPU history image](https://lowendtalk.com/discussion/219868/serverhost-reviews), and [LowEndTalk November CPU-steal discussion](https://lowendtalk.com/discussion/224008/serverhost-https-vpshostingservice-co-service-is-terrible). The community reports concern shared-CPU performance but cannot establish a current SKU's expected CPU steal. The separate DeepSeek research attempts for the broader comparative brief remain blocked by HTTP 402 `Insufficient Balance`; no account balance was changed. A full cross-engine comparison still needs an owner decision to fund that required research engine or waive it.
