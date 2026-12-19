@@ -7,6 +7,41 @@ of each release, the sign-in canary of every site ([auth-health.md](auth-health.
 every service ([ready-health.md](ready-health.md)) and the relay itself. Until 2026-09-26 nothing
 delivered them.
 
+## Hot storage budgets and production Billing reconciliation (2026-12-19)
+
+Read-only production snapshot at 2026-12-19 13:06 UTC. In `ov_media`, active
+revision 1 for `media.storage_policy` and `media.cost_tiers` has `{}` overrides,
+so the service defaults apply:
+
+| Class | Promotions/sweep | Demotions/sweep | Monthly USD ceiling | Present R2 copies | Bytes | Gross R2 Standard USD/month |
+|---|---:|---:|---|---:|---:|---:|
+| video | 3 | 10 | none configured | 1,014 | 1,033,816,279,823 | $15.507244 |
+| image | 3 | 10 | none configured | 0 | 0 | $0 |
+| download | 3 | 10 | none configured | 0 | 0 | $0 |
+| game-asset | 3 | 10 | none configured | 0 | 0 | $0 |
+| attachment | 3 | 10 | none configured | 0 | 0 | $0 |
+| backup | 3 | 10 | none configured | 0 | 0 | $0 |
+
+The monthly estimate uses the active default R2 Standard rate of **$0.015 per
+decimal GB-month** (1 GB = 1,000,000,000 bytes). It is gross list-price storage;
+it does not subtract the provider account's 10 GB free allowance or include
+request charges. Ten Media zones are active and none has a `quota_bytes` limit.
+
+Billing evidence:
+
+- The latest production Billing reconciliation finished at **2026-12-19
+  13:06:45 UTC** with `ok=true`; all 13 stored journal, settlement, payout,
+  receipt, subscription, and isolation checks passed.
+- In the last 30 days, `ov_billing.usage_records` had **zero** `media` / `gb-month`
+  readings. In `ov_media`, `billing_periods` had **zero** `gb-month` periods and
+  `billing_readings` had **zero** rows (sent, pending, or rejected).
+
+The generic Billing reconciliation is healthy, but it cannot reconcile storage
+charges when no storage readings are produced. No production setting was changed.
+Owner direction is needed for a monthly USD ceiling per class and whether to
+enable/repair Media's storage-to-Billing reporting before this can be closed as a
+verified charge reconciliation.
+
 ## The path
 
 ```
