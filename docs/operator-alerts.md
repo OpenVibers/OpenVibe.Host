@@ -106,3 +106,44 @@ sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl r
 
 Network grants the `host` principal `network.operator.alert` (Network `server/identity/principals.js`), and the
 relay uses the same credentials as release notifications, from `/etc/openvibe/host.env`.
+
+## Compute estate and low-end price floor (2026-12-19)
+
+This is a read-only reconciliation for the Network sites-and-rooms compute item. The production Host inventory
+projection on 2026-12-19 listed **1 node** (`Oregon 1`, provider `ovh`) and **63 service entries**. It does not
+list a separate rented worker estate. Host's code can provision application machine roles, and
+[`restore-drills.md`](restore-drills.md) records service-data restore practice; neither is evidence that each
+provider VM is automatically provisioned, snapshotted, replaced, and accepted by a full-estate gate.
+
+The latest recorded backup summary (`/var/lib/openvibe-host/backup-runs/20261219-033304.json`) was **not clean**:
+**58** service records, **33 verified**, **1 ok**, **24 failed** (`ok=false`). Offsite transfer reported **ok=true**
+with **0** offsite failures. An offsite copy is useful recovery evidence, but it does not turn the 24 failed service
+records into a successful restore or prove a machine snapshot/replacement drill. No production change or restore was
+performed for this audit. Do not treat this as an estate acceptance pass.
+
+### Market floor snapshot
+
+Listings checked on 2026-12-19 are leads, not purchase verification. No checkout was submitted; stock, tax, setup,
+renewal, snapshot APIs, and automated replacement were not independently verified unless the listing states them.
+
+| Source and date | Listed offer | Term/specs | Lifecycle evidence and caveat |
+| --- | --- | --- | --- |
+| [LowEndBox RackNerd Christmas 2026](https://lowendbox.com/blog/giveaway-racknerds-massive-christmas-2026-giveaway-has-started-win-an-asus-rog-xbox-handheld-apple-airpods-pro-3-and-tons-more-get-a-1gb-vps-for-only-15-98-year/comment-page-1/), current listing | **$21.99/year** | KVM, 1 GB RAM, 1 vCPU, 20 GB SSD, 3 TB/month, 1 Gbps, 1 IPv4; listing offers multiple locations | Listing says annual recurring at same price and instant deployment. Does not document snapshots or replacement/estate acceptance. Checkout and stock not checked. |
+| [LowEndTalk ColoCrossing LA dedicated offer](https://lowendtalk.com/discussion/225156/colocrossing-dedicated-server-offers-los-angeles-100tb-bandwidth-from-49-99-month/p1), 2026-12-17 | **$49.99/month** | Xeon E3-1230v5, 32 GB DDR4, 960 GB SSD, 100 TB, 1 Gbps, /30 IPv4, Los Angeles; alternative $59.99/month with E3-1270v5 and 2 TB SSD | New sales only; listing gives no renewal or automated snapshot/replacement/acceptance evidence. Old CPU platform; assess workload benchmarks before considering. Checkout not checked. |
+| [LowEndTalk Christmas/Cyber Monday megathread](https://lowendtalk.com/discussion/comment/4949563/), edited 2026-12-16 | Advertises a **$99/year dedicated** floor and 32 GB dedicated under $30/month | Mega-thread aggregates multiple provider offers | Community explicitly says listing does not guarantee provider/service. Treat as a discovery index; individual current stock, specs, terms, and checkout must be verified. |
+| WebHostingTalk | **No qualifying current December 2026 offer surfaced** in the indexed searches for VPS/dedicated offers | No price/spec row recorded | This is a search-coverage gap, not proof that WHT has no offers. |
+
+LowEndBox's separate Black Friday RackNerd page advertised a lower **$15.98/year** 1 GB plan, but the current
+Christmas listing supersedes it with $21.99/year; keep the BF price out of the live floor. The source plan's older
+ServerHost $59.99/year 8 GB figure and all prior October prices remain historical, not current verified offers.
+
+### Decision and next evidence
+
+The inventory supports **no additional worker machine** today: only one production OVH node is inventoried, the
+latest service backup run has 24 failures, and the provider-machine lifecycle/acceptance path is not demonstrated.
+Keep the expansion decision parked until a measured Run queue trigger justifies it and a disposable-box acceptance
+check proves scripted provisioning, a restorable snapshot, replacement, and service-level acceptance. This report
+does not approve spending. The required second-engine DeepSeek research run failed for all three questions with HTTP
+402 `Insufficient Balance`; no balance was added and no API secret was exposed. Completing that required comparison
+needs the owner to decide whether to replenish the research account or waive that engine. See the live offers linked
+above for the built-in-search evidence used in this interim record.
