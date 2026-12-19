@@ -30,7 +30,7 @@ keep variable batch work away from production request-serving processes.
 | Work | Primary placement | Fallback | Guard |
 |---|---|---|---|
 | VOD/clip transcription | Shared Run node, Parakeet, as in Live #960 | The existing local transcription fallback on that node; if both paths fail, retain the job for retry rather than moving it to the production Host | Background queue; cap concurrency and yield to live inference. Host is not a transcription fallback. |
-| Build and test | GitHub Actions reusable Linux workflow (`.github/workflows/ci.yml`) | Retry on the hosted runner; if unavailable, leave queued for a later runner. No production-host fallback is approved or evidenced. | Keep build/test outside the four-core production host; any future self-hosted runner needs an isolated non-production worker and resource limits. |
+| Build and test | GitHub Actions reusable Linux workflow (`.github/workflows/ci.yml`) | Retry on the hosted runner; if unavailable, leave queued for a later runner. No production-host fallback is approved or evidenced. | Keep build/test outside production. The Nov 17 unit comments describe a four-core host; the Dec 19 live check reports 12 logical CPUs. Any future self-hosted runner needs an isolated non-production worker and resource limits. |
 
 This matrix records placement and failure behavior; it does not add a new
 runner or change transcription routing.
