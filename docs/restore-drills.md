@@ -47,6 +47,41 @@ The ten services built after the first drills (actor, food, help, work, quest, r
 got their drill blocks in the production inventory on 2026-10-15. Each boots with no service credentials (no token,
 event relay or subscription), Valkey on a closed port, its workers off and every outbound service URL on a closed port.
 
+## Core move, seven-day results and rollback checkpoint (2026-12-19)
+
+This is a production read-only checkpoint, not a restore rehearsal. The current
+production host reports bare metal (`systemd-detect-virt` = `none`); its host
+inventory contains one OVH node (`openvibe-oregon`). At 13:38 UTC it had 12
+logical CPUs, 125.7 GiB RAM, a 409.3 GiB root filesystem, and the Host, Network,
+and Media services were active. The owner's 2026-12-07 decision note records
+**$71.06/month to OVH as the move to the dedicated server**. This proves the
+dedicated OVH core is live; this check does not prove the historical DNS
+cutover, a clean full-system restore on that core, or the status of any older
+VM in the OVH billing account.
+
+The Dec 12–19 production comparison is recorded in [the operator alert
+measurement](operator-alerts.md) and [PR #620](https://github.com/OpenVibers/OpenVibe.Host/pull/620):
+host CPU averaged 41.8%, with a 99.96% sampled five-minute peak; the largest
+service event-loop p99 was 4.13 s and the largest observed lag sample was
+21.45 s. These are host/service observations, not proof of cutover readiness.
+
+The latest production backup run, `20261219-033304` (03:33–04:35 UTC), uploaded
+one off-site file successfully and pruned one expired run, but its overall
+result was **failed**: 24 of 58 service entries failed (34 succeeded/verified).
+Do not treat the off-site upload alone as a completed restore point. The
+PostgreSQL drill log below contains no core-move rehearsal on the current host.
+
+| Unverified item | Evidence needed before declaring it done |
+|---|---|
+| Core cutover acceptance | A successful `LIVE_DRILL` on the current core, followed by explicit route/DNS acceptance and restored service/readiness comparison. |
+| Older-VM retention/cancellation | OVH account-level instance and billing status plus an owner decision. The current host inventory lists one node and cannot establish whether a separate old VM is still billed. |
+| Rollback readiness | A clean backup run and successful off-host restore rehearsal on the current core; keep any old VM available until these pass. |
+
+**Recommendation:** retain any still-running old VM until the backup failures
+are resolved and a current-core restore drill passes; then ask the owner to
+approve its cancellation after checking the OVH invoice. No purchase, DNS change,
+or cancellation was made here.
+
 ## Drilling an off-host copy
 
 Scheduled backups and their encrypted off-host copies are described in [backups.md](backups.md).
