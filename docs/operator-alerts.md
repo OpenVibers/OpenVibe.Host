@@ -106,3 +106,34 @@ sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl r
 
 Network grants the `host` principal `network.operator.alert` (Network `server/identity/principals.js`), and the
 relay uses the same credentials as release notifications, from `/etc/openvibe/host.env`.
+
+## Network, TLS, redirects and crawler reconciliation (2026-12-19)
+
+Read-only production snapshot from `ov-hil1` at 22:29 UTC:
+
+- **Zones and deployed names:** the Domains database has one active Cloudflare connection with 68 zones; the
+  most recent zone sync is 2026-12-06 22:03 UTC. A live `dig NS` comparison matched all 68 saved delegations.
+  Nginx has 172 distinct explicit DNS names; 170 are at or beneath those Cloudflare zones. `fc.tools` and
+  `www.fc.tools` are the two unmatched names. `dig NS fc.tools` currently returns Cloudflare's
+  `george.ns.cloudflare.com` and `jillian.ns.cloudflare.com`, but `fc.tools` is absent from Domains' synced zone
+  rows. Domains also has 31 active Porkbun zone rows with empty `name_servers`, so those rows do not provide a
+  saved delegation to compare.
+- **TLS:** Certbot reports 68 installed certificates, none expired; one expires within 30 days and the minimum
+  remaining validity is 30 days. `certbot.timer` is active (next run 23:13 UTC). The production-origin probe
+  verified TLS for all 54 monitored public sites.
+- **Redirects and crawler endpoints:** production GETs to all 54 monitored origins finished at HTTP 200 with
+  valid TLS. Three roots redirect: `bench` to `https://openvibe.compare/ai`, `inventory` to
+  `https://openvibe.my/inventory`, and `play` to `https://openvibe.games/achievements`. All 54
+  `/robots.txt` endpoints returned HTTP 200. Fifty-two `/sitemap.xml` endpoints returned HTTP 200;
+  `billing.openvibe.network/sitemap.xml` and `sources.openvibe.network/sitemap.xml` returned 404. This probe
+  records endpoint status, not the contents of robots policies or sitemap entries.
+- **Saved browser reports:** 54 configured sites have report files. At the audit read, 45 summaries passed and
+  9 failed checks: JSON-LD (`report`, 2); browser errors (`chat`, `media-hub`); duplicate scripts (`community`,
+  `bot`); axe (`network`, `trade`, `community`, `blog`, `media-hub`, `tips`). These summaries store check counts,
+  not route-level evidence. Their timestamps range from 07:48 to 13:53 UTC, so they were 8.5 hours or older at
+  the 22:29 UTC audit; the browser-check timer itself was active and had run at 22:21 UTC.
+
+Follow-up from this reconciliation: refresh the missing `fc.tools` Domains zone entry and the empty Porkbun
+delegation data; confirm whether the two sitemap 404s are intentional; refresh per-site browser evidence before
+using its crawl, canonical, JSON-LD or accessibility findings as current. No DNS, certificate, redirect or site
+configuration was changed.
