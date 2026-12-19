@@ -7,6 +7,33 @@ of each release, the sign-in canary of every site ([auth-health.md](auth-health.
 every service ([ready-health.md](ready-health.md)) and the relay itself. Until 2026-09-26 nothing
 delivered them.
 
+## Parakeet production benchmark evidence (2026-12-19)
+
+The November plan states that the shared Run node's `openvibe-asr` function
+decodes 11 seconds of speech in 1.5 seconds on four threads. The Live #960 path
+supports Run submission with local fallback, but the timing remains an
+unverified benchmark claim.
+
+Read-only production checks at 2026-12-19:
+
+- Run's Prometheus counters show **0 active**, **0 queued**, and **135,573 ended**
+  jobs at capture. These are global counters; no ASR-specific duration metric is
+  exposed.
+- One aggregate over `ov_run.run_jobs` filtered to the `openvibe-asr` artifact
+  and the last 30 days exceeded the database's **10-second statement timeout**.
+  It produced no count or timing result; this must not be interpreted as zero ASR
+  jobs. No transcript, result, or identifying job data was selected.
+- No fresh CPU benchmark was started. The Dec 12–19 host sample had a 99.96%
+  five-minute CPU peak, and CPU PSI `some` was 86.69% over five minutes at the
+  latest host check. Adding an artificial transcription workload would not be a
+  safe way to establish current service performance.
+
+To close the measurement gap, expose low-cardinality ASR counters/histograms for
+audio seconds, decode milliseconds, Run wall milliseconds, and fallback count;
+do not label or retain transcript text. Then compare representative production
+segments by audio duration and path. Until that is available, keep **11 s / 1.5
+s / four threads** marked as historical, not a measured current result.
+
 ## The path
 
 ```
