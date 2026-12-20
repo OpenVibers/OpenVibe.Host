@@ -55,6 +55,66 @@ B2 and R2 footprints are larger than the November figures. Use this snapshot in
 place of the November values for planning; do not infer spare CPU from the
 41.8% average alone.
 
+## Hot storage budgets and production Billing evidence (2026-12-19)
+
+Read-only production snapshot at 2026-12-19 13:06 UTC. In `ov_media`, active
+revision 1 for `media.storage_policy` and `media.cost_tiers` has `{}` overrides,
+so the service defaults apply to the native-object sweep:
+
+| Native object class | Promotions/sweep | Demotions/sweep | Monthly USD ceiling | Tracked present R2 locations | Tracked bytes | Gross R2 Standard USD/month |
+|---|---:|---:|---|---:|---:|---:|
+| video | 3 | 10 | none configured | 1,014 | 1,033,816,279,823 | $15.507244 |
+| image | 3 | 10 | none configured | 0 | 0 | $0 |
+| download | 3 | 10 | none configured | 0 | 0 | $0 |
+| game-asset | 3 | 10 | none configured | 0 | 0 | $0 |
+| attachment | 3 | 10 | none configured | 0 | 0 | $0 |
+| backup | 3 | 10 | none configured | 0 | 0 | $0 |
+
+The legacy VOD sweep is separate: its defaults are **5 promotions and 10
+demotions per sweep**. The native-object policy snapshot does not establish
+whether the legacy promotion setting was overridden. Ten Media zones were
+active and none had a `quota_bytes` limit.
+
+At Media's configured R2 Standard rate of **$0.015 per decimal GB-month**
+(1 GB = 1,000,000,000 bytes), the tracked present locations imply a gross
+run rate of about **$15.51/month** if that volume stays flat. This is a
+database snapshot, not a provider inventory, metered monthly usage, or an
+invoice. The estimate excludes free allowances, credits, request charges,
+and account terms. [Cloudflare's December 8 rate notice](https://developers.cloudflare.com/changelog/post/2026-12-08-r2-pricing-update/)
+announces $0.0185/GB-month for new or resubscribed pay-as-you-go accounts from
+2027-01-01 and existing pay-as-you-go accounts from 2027-03-15; contract rates
+last until renewal. Use the actual account terms for an invoice comparison.
+
+Billing evidence:
+
+- The latest production Billing reconciliation finished at **2026-12-19
+  13:06:45 UTC** with `ok=true`; all 13 stored journal, settlement, payout,
+  receipt, subscription, and isolation checks passed. Those checks do not
+  inspect Media storage usage or reconcile the provider invoice.
+- In the last 30 days, `ov_billing.usage_records` had **zero** `media` /
+  `gb-month` readings. At capture, `ov_media.billing_periods` had **zero**
+  `gb-month` periods and `ov_media.billing_readings` had **zero** rows
+  (sent, pending, or rejected).
+
+The Media reporter defaults off (`MEDIA_BILLING_INTERVAL_MS=0`); when on it
+aggregates only production project tenants for the newest closed UTC day.
+First-party tenants without a project and sandbox tenants are excluded.
+An enabled reporter without delivery configuration can aggregate eligible
+usage but leave its readings queued. Zero rows alone do not establish the
+reporter's effective production state or mean provider cost was zero.
+
+**Pending evidence:** Confirm the deployed reporter's effective state using
+approved read-only operational evidence, without recording credentials. Then
+verify one closed UTC period with eligible usage: compare the period and
+outbox reading to Billing's accepted reading by idempotency key, project,
+subject, tier and quantity. Record pending or rejected receipts separately
+from accepted ones; do not reconstruct a missed day from current locations.
+Separately compare the provider's metered usage and invoice for its billing
+period, after accounting for account rates, allowances, operations and scope.
+Neither reconciliation is verified here. No production setting was changed;
+monthly USD ceilings and any decision to enable or repair reporting remain
+owner decisions.
+
 ## Seven-day CPU and event-loop notes; batch placement (2026-12-19)
 
 The earlier Prometheus notes cover roughly December 12–19 UTC. They report
@@ -85,9 +145,9 @@ data, not maxima of p99 gauges.
 
 | Work | Implemented path | When the selected path is unavailable |
 |---|---|---|
-| Live speech segments | [Live #960](https://github.com/OpenVibers/OpenVibe.Live/pull/960) routes the live Parakeet lane to shared Run when configured. | [Local Parakeet](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L335-L352) can run on Live when Run is unconfigured or fails. On a configured Run failure, `LIVE_ASR_LOCAL_FALLBACK=off` skips local Parakeet, but [the outer decoder can still use local Whisper if installed](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L475-L489). Production's settings and installed decoders were not checked. |
+| Live speech segments | [Live #960](https://github.com/OpenVibers/OpenVibe.Live/pull/960) routes only live Parakeet speech to shared Run when Run is configured. Live still needs the [local Parakeet binary and model, and a language that selects Parakeet](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L63-L88). `ASR_ENGINE=whisper` bypasses Parakeet and Run. | [Local Parakeet](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L335-L352) can run on Live when Run is unconfigured or fails. On a configured Run failure, `LIVE_ASR_LOCAL_FALLBACK=off` skips local Parakeet, but [the outer decoder can still use local Whisper if installed](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L475-L489). Production's settings and installed decoders were not checked. |
 | Finished VODs and clips | [Both can run a configured OpenVibe.AI workflow](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/ai-analysis.js#L302-L373). Otherwise, [the batch path uses OpenVibe.AI for HTTP media when that service is enabled, or local decoding when it is not selected](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/media-analysis.js#L251-L267). Neither path is #960's shared Run lane. | The selected path handles retries or failures. A failed OpenVibe.AI read does not automatically move to Run or trigger a local decode. |
-| This repository's GitHub Actions build/test | [Host CI](../.github/workflows/ci.yml) delegates the test job to the [pinned GitHub-hosted Linux runner](https://github.com/OpenVibers/OpenVibe.Shared/blob/aa570e4815063dc65624a6a486038d83ff6f6ec0/.github/workflows/test.yml#L102-L104). | This workflow has no production-host fallback. OpenVibe Forge is separate: [its runner history](https://github.com/OpenVibers/OpenVibe-Git/pull/239) documents CI sharing a production host and the admission guard for its CPU pressure. |
+| This repository's GitHub Actions build/test | [Host CI](../.github/workflows/ci.yml) delegates the test job to a reusable workflow pinned by commit. Its test job uses GitHub-hosted [`ubuntu-latest`](https://github.com/OpenVibers/OpenVibe.Shared/blob/aa570e4815063dc65624a6a486038d83ff6f6ec0/.github/workflows/test.yml#L102-L104); the runner image itself is not pinned. | This workflow has no production-host fallback. OpenVibe Forge is separate: [its runner history](https://github.com/OpenVibers/OpenVibe-Git/pull/239) documents CI sharing a production host and the admission guard for its CPU pressure. |
 
 **Proposed placement:** move variable batch work away from request-serving
 processes. Use an isolated worker, limit concurrency, and retry on approved
