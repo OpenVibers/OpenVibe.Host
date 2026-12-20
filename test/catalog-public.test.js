@@ -58,7 +58,7 @@ const { boot, check, done } = require('./helpers/boot');
             assert.match(front.text, /<span class="hc-term">Monthly<\/span>/);
             assert.match(front.text, /<span class="hc-term">Renewal price not published<\/span>/);
             for (const h of ['The lowest monthly prices', 'The lowest price for each size', 'The most for your money', 'Providers compared', 'Questions people ask']) assert.ok(front.text.includes(h), `the front page has "${h}"`);
-            assert.match(front.text, /<title>Hosting plans and domain prices, compared · OpenVibe\.Host<\/title>/);
+            assert.match(front.text, /<title>VPS Hosting Plans Compared, Prices Dated · OpenVibe\.Host<\/title>/);
             assert.match(front.text, /<ul class="hh-stats"[^>]*><li><a href="\/catalog"><b>\d+<\/b><span>hosting plans compared<\/span>/, 'the counts are real and link where they come from');
             assert.ok(front.text.includes(`href="/catalog/providers/${p.slug}"`), 'a provider card opens its page');
             assert.strictEqual((await t.api('GET', '/catalog/providers')).status, 200);
