@@ -1,11 +1,59 @@
 # Operator alerts
 
+## Production rotation and disk threshold check (2026-12-19)
+
+Read-only check on `openvibe-ovh` at 2026-12-19 13:24 UTC:
+
+- `/` and `/var/log` are on the same `/dev/md3` filesystem: 429,330,568 KiB total,
+  316,942,700 KiB used, 90,505,604 KiB available (78% used; about 21.1% free).
+- `logrotate.timer` is active with next trigger 2026-12-20 00:49:38 UTC. The last
+  `logrotate.service` run was 2026-12-19 00:39:09 UTC and completed successfully
+  (`Result=success`, exit status 0). `/etc/logrotate.d/nginx` rotates daily, keeps
+  14 archives, and compresses them. The host has logrotate stanzas for system,
+  PostgreSQL, Redis/Valkey, Prometheus, and Nginx logs. This proves the scheduler
+  and listed policies, not that every application writes only to managed paths.
+- The live `/etc/prometheus/rules/openvibe.yml` `DiskAlmostFull` rule fires below
+  **10%** free for 10 minutes; `promtool check rules` reports 34 rules valid. This
+  does not meet the requested 15% threshold. The rule in this PR is raised to 15%;
+  production remains at 10% until the change is deployed and rechecked.
+
+This is an operational check, not a disk cleanup or a production mutation.
+
 Roadmap WS-H task 11. The host's Prometheus evaluates the rules in
 [deploy/prometheus/openvibe-rules.yml](../deploy/prometheus/openvibe-rules.yml): targets down, error
 rates, disk and memory, backups, deploy drift, the developer path, the Tools job proof, the browser check
 of each release, the sign-in canary of every site ([auth-health.md](auth-health.md)), the readiness of
 every service ([ready-health.md](ready-health.md)) and the relay itself. Until 2026-09-26 nothing
 delivered them.
+
+## Current host baseline versus 2026-11-18 (2026-12-19)
+
+The hosting plan's November 18 table described a 4-vCPU, 15-GB-RAM, 96-GB-disk
+VM with full 4-GB swap, 7.8 GB free disk, roughly 11 TB/month outbound, 70
+running services, 61 databases/24 GB, and 857 GB B2 / 311 GB R2 / 21 GB local
+Media storage. Those figures are historical. This read-only snapshot updates the
+host and its counters; it does not benchmark the home Run node.
+
+At **2026-12-19 13:38 UTC**, `openvibe-ovh` reported:
+
+| Measure | Current evidence |
+|---|---|
+| CPU | 12 logical CPUs; guest reports Intel Xeon E5-1650 v4. The Dec 12–19 Prometheus window averaged **41.8% CPU** with a sampled five-minute peak of **99.96%**. Current CPU PSI `some` was 87.73% (10 s), 87.14% (60 s), and 86.69% (300 s); PSI `full` was 0%. |
+| Memory | **125.7 GiB** total; **78.9 GiB available** at capture. Minimum available memory in the seven-day Prometheus window was 74.8 GiB. Current memory PSI `some`/`full` was 0%. |
+| Swap | **1.0 GiB** total, **0.55 GiB free** at capture (about 45% used). Seven-day minimum free swap was 0.55 GiB; the November full 4-GiB swap condition is not current. |
+| Root disk | **409.3 GiB** total, **302.2 GiB** used, **86.3 GiB** available (78% used, 21.1% free). `/var/log` shares this filesystem. Current I/O PSI `some` was 0.08% (10 s), 0.02% (60 s), 0.00% (300 s); `full` was 0%. |
+| Network | Prometheus interface `eno1` counted **3.474 TB transmitted** and **1.599 TB received** over seven days. A straight 30-day extrapolation is about **14.9 TB transmitted/month**; interface bytes are not provider-billed egress and may include non-public traffic. |
+| Services and databases | **71** running `openvibe-*` systemd services; **60** connectable PostgreSQL databases totaling **129 GB** by `pg_database_size`. |
+| Present Media copies | Deduplicated by provider/key and excluding deleted objects: **1,380.245 decimal GB B2**, **1,019.298 GB R2**, and **14.911 GB local**. The hot-tier budget calculation counts each present R2 location and falls back to object size when location size is absent; that separate total is **1,033.816 GB**. The 14.518-GB difference reflects the distinct accounting definitions: per-location hot spend versus Billing's deduplicated, non-deleted provider/key set. |
+
+Compared with November, available disk is up from 7.8 GB to 86.3 GiB and memory
+and swap headroom are substantially higher. CPU is still burst-saturated: the
+seven-day sample reached 99.96%, and current CPU PSI `some` remained above 86%
+across 5 minutes. The 7-day NIC counters imply outbound volume above the old
+11-TB/month estimate, but they are not a billing measurement. Media's present
+B2 and R2 footprints are larger than the November figures. Use this snapshot in
+place of the November values for planning; do not infer spare CPU from the
+41.8% average alone.
 
 ## Parakeet production benchmark evidence (2026-12-19)
 
