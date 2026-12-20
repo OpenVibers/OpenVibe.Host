@@ -163,23 +163,63 @@ runTests([
     test('the one-off re-encode dry-run reports bytes freed and writes nothing; apply uploads WebP then removes the PNG', async () => {
         const { reencode } = require('../lib/shots-reencode');
         const png = Buffer.alloc(100, 1);
-        const webp = Buffer.alloc(30, 2);
+        const webp = Buffer.concat([Buffer.from('RIFF0000WEBP'), Buffer.alloc(18, 2)]);
         const objects = [{ id: 'med_png', mime_type: 'image/png', size_bytes: 100, metadata: { service: 'live', path: '/', viewport: 'phone', format: 'png' } }];
         const media = {
             uploads: [], removed: [],
             async listAll() { return objects.slice(); },
             async download(id) { assert.strictEqual(id, 'med_png'); return png; },
-            async uploadPng(o) { this.uploads.push(o); },
+            async uploadPng(o) { this.uploads.push(o); return { id: 'med_webp' }; },
             async remove(id) { this.removed.push(id); },
         };
         const dry = await reencode({ media, dryRun: true, encode: async () => webp });
         assert.deepStrictEqual([dry.converted, dry.before, dry.after, dry.freed], [1, 100, 30, 70]);
         assert.strictEqual(media.uploads.length + media.removed.length, 0, 'dry run writes nothing');
-        const real = await reencode({ media, dryRun: false, encode: async () => webp });
+        const real = await reencode({ media, dryRun: false, encode: async () => webp, wait: async () => {} });
         assert.strictEqual(real.converted, 1);
         assert.strictEqual(media.uploads.length, 1);
         assert.strictEqual(media.uploads[0].mime, 'image/webp');
         assert.strictEqual(media.uploads[0].metadata.format, 'webp');
         assert.deepStrictEqual(media.removed, ['med_png'], 'the PNG is removed only after the WebP upload');
+    }),
+
+    test('the backfill paces uploads, retries a 429 once, keeps a larger PNG, and resumes an orphaned WebP without re-uploading', async () => {
+        const { reencode } = require('../lib/shots-reencode');
+        const png = Buffer.alloc(100, 1);
+        const bigPng = Buffer.alloc(100, 9);
+        const webp = Buffer.concat([Buffer.from('RIFF0000WEBP'), Buffer.alloc(18, 2)]);
+        const bigWebp = Buffer.concat([Buffer.from('RIFF0000WEBP'), Buffer.alloc(118, 2)]);
+        const meta = (path) => ({ service: 'live', path, viewport: 'phone', release: 'r1', captured_at: '2026-11-01T10:00:00.000Z', format: 'png' });
+        const objects = [
+            { id: 'med_a', mime_type: 'image/png', metadata: meta('/a') },
+            { id: 'med_b', mime_type: 'image/png', metadata: meta('/b') },
+            { id: 'med_big', mime_type: 'image/png', metadata: meta('/big') },
+            { id: 'med_orphan', mime_type: 'image/png', metadata: meta('/orphan') },
+            { id: 'med_orphan_webp', mime_type: 'image/webp', metadata: { ...meta('/orphan'), format: 'webp' } },
+        ];
+        const waits = [];
+        let uploadCalls = 0;
+        const media = {
+            uploads: [], removed: [],
+            async listAll() { return objects.slice(); },
+            async download(id) { return id === 'med_big' ? bigPng : png; },
+            async uploadPng(o) {
+                uploadCalls++;
+                if (uploadCalls === 1) throw new Error('Media answered 429: too many uploads');
+                this.uploads.push(o);
+                return { id: `med_webp_${uploadCalls}` };
+            },
+            async remove(id) { this.removed.push(id); },
+        };
+        const r = await reencode({
+            media, dryRun: false, encode: async (data) => data === bigPng ? bigWebp : webp,
+            wait: async (ms) => { waits.push(ms); },
+        });
+        assert.deepStrictEqual([r.converted, r.reused, r.skipped, r.failed], [3, 1, 1, 0], JSON.stringify(r));
+        assert.deepStrictEqual(waits, [60000, 2400, 2400], 'a 429 waits a minute, then uploads are paced 2.4 s apart');
+        assert.strictEqual(media.uploads.length, 2, 'the orphaned WebP and the larger PNG are never uploaded');
+        assert.ok(media.uploads.every((u) => u.metadata.source_object_id && u.metadata.source_hash), 'each WebP names the PNG it replaces');
+        assert.deepStrictEqual(media.removed, ['med_a', 'med_b', 'med_orphan'], 'only replaced or orphaned PNGs are removed');
+        assert.deepStrictEqual([r.before, r.after, r.freed], [200, 60, 140], 'bytes freed count only completed replacements');
     })
 ]);
