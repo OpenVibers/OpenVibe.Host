@@ -21,7 +21,7 @@ const { isStorageRate } = require('../catalog/pricing');
 // The home's questions are Host's own FAQ in its service manifest (openvibe-contracts), shown and published as FAQPage.
 const HOST_FAQ = (((contracts.services.manifests.find((m) => m.id === 'host') || {}).site || {}).faq || []);
 const HOME_TIERS_GB = [1, 2, 4, 8, 16, 32];
-const HOME_DESCRIPTION = 'Cloud and VPS plans and domain prices compared side by side, per month, per vCPU and per GB, every price dated and linked to its source.';
+const HOME_DESCRIPTION = 'Cheap VPS, cloud and dedicated plans and domain prices compared side by side, monthly and per vCPU, RAM and disk, every price dated and sourced.';
 
 function createCatalogViews({ catalog, benchmarks, community, config, log = console }) {
     const watchUrl = config.watch && config.watch.publicUrl;
@@ -62,7 +62,7 @@ function createCatalogViews({ catalog, benchmarks, community, config, log = cons
             tiers, value: { vcpu, ram, disk }, providerCards, faq: HOST_FAQ,
         };
         return {
-            title: 'Hosting plans and domain prices, compared',
+            title: 'VPS Hosting Plans Compared, Prices Dated',
             description: HOME_DESCRIPTION,
             body: render.front({
                 plans: result.plans, providers, promos, stats, offers: recent.offers, changes, more,
