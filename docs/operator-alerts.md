@@ -115,6 +115,46 @@ Neither reconciliation is verified here. No production setting was changed;
 monthly USD ceilings and any decision to enable or repair reporting remain
 owner decisions.
 
+## Seven-day CPU and event-loop notes; batch placement (2026-12-19)
+
+The earlier Prometheus notes cover roughly December 12–19 UTC. They report
+41.8% average host CPU and a 99.96% peak among five-minute CPU readings.
+For event-loop delay (`nodejs_eventloop_lag_seconds`), the notes record
+maximum observed `stat="p99"` readings of 4.13 s for Report and 0.30 s for
+Live, and maximum observed `stat="max"` readings of 21.45 s for Design and
+0.63 s for Live. These are maxima of sampled gauges. In particular, 4.13 s
+is **not** a seven-day p99 of event-loop delays.
+
+The raw export is not available for this recheck, so the exact original UTC
+bounds, event-loop query step, full series labels, and point counts are
+**unverified**. The previous count of 20,160 cannot be for one one-minute
+series over seven days: there are at most 10,081 points, even with both ends
+included. Do not infer the actual cadence or number of series from that count,
+or use these notes as a verified before/after comparison.
+
+For a repeatable capture, save the exact UTC start/end, query and output step,
+the complete Prometheus labels (including instance and service where
+present), and point count for each series. The recorded CPU query was
+`avg_over_time((1 - avg by (instance)(rate(node_cpu_seconds_total{mode="idle"}[5m])))[7d:5m])`,
+with `max_over_time` for the peak. Save the matching CPU series and record the
+event-loop `stat="p99"` and `stat="max"` maxima separately, without combining
+unlike series. A period-wide p99 needs raw delays or compatible histogram
+data, not maxima of p99 gauges.
+
+### Current routing (code, not a live configuration audit)
+
+| Work | Implemented path | When the selected path is unavailable |
+|---|---|---|
+| Live speech segments | [Live #960](https://github.com/OpenVibers/OpenVibe.Live/pull/960) routes only live Parakeet speech to shared Run when Run is configured. Live still needs the [local Parakeet binary and model, and a language that selects Parakeet](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L63-L88). `ASR_ENGINE=whisper` bypasses Parakeet and Run. | [Local Parakeet](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L335-L352) can run on Live when Run is unconfigured or fails. On a configured Run failure, `LIVE_ASR_LOCAL_FALLBACK=off` skips local Parakeet, but [the outer decoder can still use local Whisper if installed](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L475-L489). Production's settings and installed decoders were not checked. |
+| Finished VODs and clips | [Both can run a configured OpenVibe.AI workflow](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/ai-analysis.js#L302-L373). Otherwise, [the batch path uses OpenVibe.AI for HTTP media when that service is enabled, or local decoding when it is not selected](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/media-analysis.js#L251-L267). Neither path is #960's shared Run lane. | The selected path handles retries or failures. A failed OpenVibe.AI read does not automatically move to Run or trigger a local decode. |
+| This repository's GitHub Actions build/test | [Host CI](../.github/workflows/ci.yml) delegates the test job to a reusable workflow pinned by commit. Its test job uses GitHub-hosted [`ubuntu-latest`](https://github.com/OpenVibers/OpenVibe.Shared/blob/aa570e4815063dc65624a6a486038d83ff6f6ec0/.github/workflows/test.yml#L102-L104); the runner image itself is not pinned. | This workflow has no production-host fallback. OpenVibe Forge is separate: [its runner history](https://github.com/OpenVibers/OpenVibe-Git/pull/239) documents CI sharing a production host and the admission guard for its CPU pressure. |
+
+**Proposed placement:** move variable batch work away from request-serving
+processes. Use an isolated worker, limit concurrency, and retry on approved
+workers rather than adding a production-host fallback. Measure current and
+proposed placements under the same workload before claiming a gain. This
+document changes no routing, runner, or live setting.
+
 ## The path
 
 ```
