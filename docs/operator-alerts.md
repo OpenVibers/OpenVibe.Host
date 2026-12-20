@@ -64,9 +64,9 @@ unverified benchmark claim.
 
 Read-only production checks at 2026-12-19:
 
-- Run's Prometheus counters show **0 active**, **0 queued**, and **135,573 ended**
-  jobs at capture. These are global counters; no ASR-specific duration metric is
-  exposed.
+- Run's Prometheus snapshot gauges show **0 active**, **0 queued**, and **135,573 ended**
+  jobs at capture. They count stored jobs by state across all workloads, not
+  lifetime totals or ASR-specific work. No ASR-specific duration metric is exposed.
 - One aggregate over `ov_run.run_jobs` filtered to the `openvibe-asr` artifact
   and the last 30 days exceeded the database's **10-second statement timeout**.
   It produced no count or timing result; this must not be interpreted as zero ASR
@@ -142,6 +142,46 @@ Neither reconciliation is verified here. No production setting was changed;
 monthly USD ceilings and any decision to enable or repair reporting remain
 owner decisions.
 
+## Seven-day CPU and event-loop notes; batch placement (2026-12-19)
+
+The earlier Prometheus notes cover roughly December 12–19 UTC. They report
+41.8% average host CPU and a 99.96% peak among five-minute CPU readings.
+For event-loop delay (`nodejs_eventloop_lag_seconds`), the notes record
+maximum observed `stat="p99"` readings of 4.13 s for Report and 0.30 s for
+Live, and maximum observed `stat="max"` readings of 21.45 s for Design and
+0.63 s for Live. These are maxima of sampled gauges. In particular, 4.13 s
+is **not** a seven-day p99 of event-loop delays.
+
+The raw export is not available for this recheck, so the exact original UTC
+bounds, event-loop query step, full series labels, and point counts are
+**unverified**. The previous count of 20,160 cannot be for one one-minute
+series over seven days: there are at most 10,081 points, even with both ends
+included. Do not infer the actual cadence or number of series from that count,
+or use these notes as a verified before/after comparison.
+
+For a repeatable capture, save the exact UTC start/end, query and output step,
+the complete Prometheus labels (including instance and service where
+present), and point count for each series. The recorded CPU query was
+`avg_over_time((1 - avg by (instance)(rate(node_cpu_seconds_total{mode="idle"}[5m])))[7d:5m])`,
+with `max_over_time` for the peak. Save the matching CPU series and record the
+event-loop `stat="p99"` and `stat="max"` maxima separately, without combining
+unlike series. A period-wide p99 needs raw delays or compatible histogram
+data, not maxima of p99 gauges.
+
+### Current routing (code, not a live configuration audit)
+
+| Work | Implemented path | When the selected path is unavailable |
+|---|---|---|
+| Live speech segments | [Live #960](https://github.com/OpenVibers/OpenVibe.Live/pull/960) routes only live Parakeet speech to shared Run when Run is configured. Live still needs the [local Parakeet binary and model, and a language that selects Parakeet](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L63-L88). `ASR_ENGINE=whisper` bypasses Parakeet and Run. | [Local Parakeet](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L335-L352) can run on Live when Run is unconfigured or fails. On a configured Run failure, `LIVE_ASR_LOCAL_FALLBACK=off` skips local Parakeet, but [the outer decoder can still use local Whisper if installed](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/transcribe.js#L475-L489). Production's settings and installed decoders were not checked. |
+| Finished VODs and clips | [Both can run a configured OpenVibe.AI workflow](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/ai-analysis.js#L302-L373). Otherwise, [the batch path uses OpenVibe.AI for HTTP media when that service is enabled, or local decoding when it is not selected](https://github.com/OpenVibers/OpenVibe.Live/blob/9c02763465c0714285c933be2c0be07be5662711/server/ai/media-analysis.js#L251-L267). Neither path is #960's shared Run lane. | The selected path handles retries or failures. A failed OpenVibe.AI read does not automatically move to Run or trigger a local decode. |
+| This repository's GitHub Actions build/test | [Host CI](../.github/workflows/ci.yml) delegates the test job to a reusable workflow pinned by commit. Its test job uses GitHub-hosted [`ubuntu-latest`](https://github.com/OpenVibers/OpenVibe.Shared/blob/aa570e4815063dc65624a6a486038d83ff6f6ec0/.github/workflows/test.yml#L102-L104); the runner image itself is not pinned. | This workflow has no production-host fallback. OpenVibe Forge is separate: [its runner history](https://github.com/OpenVibers/OpenVibe-Git/pull/239) documents CI sharing a production host and the admission guard for its CPU pressure. |
+
+**Proposed placement:** move variable batch work away from request-serving
+processes. Use an isolated worker, limit concurrency, and retry on approved
+workers rather than adding a production-host fallback. Measure current and
+proposed placements under the same workload before claiming a gain. This
+document changes no routing, runner, or live setting.
+
 ## The path
 
 ```
@@ -181,11 +221,10 @@ Prometheus (127.0.0.1:9090)  ──GET /api/v1/alerts──▶  ovhost alerts re
 
 ## The release UX check
 
-`ovhost browser-watch --sites live,network,…` (openvibe-browsercheck.timer, every 5 minutes; the unit lists all 52
-public sites: since 2026-10-15 the twelve products built after the first list, Tips and VIP since they were unparked,
-and since 2026-11-02 the thirteen sites launched after that, from Design to Tours; `test/browsercheck-unit.test.js`
-fails when a public service on the host is not watched) reads each watched site's
-`/release.json`. For a release it has not checked yet, or once a day, it runs
+`ovhost browser-watch --sites live,network,…` (openvibe-browsercheck.timer, every 5 minutes) reads
+`/release.json` for each watched site. The checked-in unit lists 54 site IDs at this audit;
+`test/browsercheck-unit.test.js` checks that the host’s public services are watched.
+For a new release, or once a day for an unchanged passing release, it runs
 [scripts/browser-check.js](../scripts/browser-check.js) in Chrome as the unprivileged `ovcheck` account (never
 root): routes × widths, console errors, overflow, duplicate scripts, no-JS content, axe, navigation growth.
 
@@ -241,3 +280,130 @@ sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl r
 
 Network grants the `host` principal `network.operator.alert` (Network `server/identity/principals.js`), and the
 relay uses the same credentials as release notifications, from `/etc/openvibe/host.env`.
+
+## Network, TLS, redirects and crawler reconciliation (2026-12-19)
+
+Read-only production snapshot from `ov-hil1` at 22:29 UTC:
+
+- **Zones and deployed names:** the Domains database had one active Cloudflare connection with 68 saved
+  zones, last synced on 2026-12-06 at 22:03 UTC. The audit's public NS results matched all 68 saved
+  delegations. Of 172 distinct explicit Nginx server names, 170 were at or beneath those saved zones.
+  The two unmatched names were `fc.tools` and `www.fc.tools`. At capture, `fc.tools` was delegated to
+  `george.ns.cloudflare.com` and `jillian.ns.cloudflare.com`, but it was absent from that connected
+  account's saved inventory. Public delegation does not establish account ownership. Domains also
+  had 31 active Porkbun zone rows with empty `name_servers`; there was no saved delegation to compare
+  for those rows.
+- **TLS:** Certbot listed 68 managed certificates, none marked expired; the shortest displayed remaining
+  validity was about 30 days. This whole-day display does not establish an exact 30-day cutoff.
+  `certbot.timer` was active (next run 23:13 UTC); the production-origin probe verified TLS for all
+  54 monitored public sites.
+- **Redirects and crawler endpoints:** production GETs to all 54 monitored origins finished at HTTP 200 with
+  valid TLS. Three roots redirected: `bench` to `https://openvibe.compare/ai`, `inventory` to
+  `https://openvibe.my/inventory`, and `play` to `https://openvibe.games/achievements`. All 54
+  `/robots.txt` endpoints returned HTTP 200. Fifty-two `/sitemap.xml` endpoints returned HTTP 200;
+  `billing.openvibe.network/sitemap.xml` and `sources.openvibe.network/sitemap.xml` returned 404. This probe
+  records endpoint status, not the contents of robots policies or sitemap entries.
+- **Saved browser reports:** all 54 configured sites had saved reports. Of those, 45 passed and
+  **nine site reports** showed one or more failed checks: JSON-LD (`report`, two reported failures);
+  browser errors (`chat`, `media-hub`); duplicate scripts (`community`, `bot`); axe (`network`,
+  `trade`, `community`, `blog`, `media-hub`, `tips`). The same site can fail more than one
+  check. The audit records summary counts; the underlying failed report can also retain the route
+  and viewport in `details` where available.
+- **Report freshness:** saved checks at 07:48–13:53 UTC were 8h36–14h41 old at 22:29 UTC. An unchanged
+  release's passing result can be reused for 24 hours; failed results are due for a retry after
+  30 minutes. The nine failed reports were all overdue for a retry. The timer's 22:21 UTC trigger
+  does not establish a successful check or a newly written report.
+
+Follow-up: confirm whether `fc.tools` is in the authorized Cloudflare account or is managed separately,
+and identify an authoritative source for the 31 Porkbun delegations before proposing an inventory
+refresh. Both are unverified. Confirm whether the two sitemap 404s are intentional. Match refreshed
+browser reports to the current release and inspect the applicable route and viewport before treating
+the crawler, canonical, JSON-LD or accessibility results as current. No DNS, certificate, redirect or
+site configuration was changed.
+
+## Production host and execution placement (2026-12-19)
+
+Read-only inventory of production host `ov-hil1`: Ubuntu 26.04.1 LTS, kernel 7.0.0-43-generic, x86_64,
+Intel Xeon E5-1650 v4 at 3.60 GHz, 12 logical CPUs, 125.7 GiB RAM, and a 410 GiB root filesystem
+(303 GiB used, 87 GiB available; 78% used). `systemd-detect-virt` reports `none`. The kernel exposes
+cgroup v2 (`cgroup2fs`) with `cpuset`, `cpu`, `io`, `memory`, `pids`, `hugetlb`, `rdma`, `misc`, and
+`dmem` controllers. The one exposed thermal sensor, `x86_pkg_temp`, read 52.0°C during this snapshot;
+this is an instantaneous reading, not a sustained thermal test.
+
+| Execution surface | Observed workspace/cache and ceilings | Classes and placement evidence |
+|---|---|---|
+| Hosted Computer service | Working directory `/opt/openvibe.computer`; no Link node or per-job workspace/cache was found on this host. Its service cgroup reported `cpu.max=max 100000` and `memory.max=max` (no cap at this level); `pids.max=143300`. | `openvibe-computer.service` active. Computer inventory/desktop placement is described by its service; it is not evidence of a local Link worker offer. |
+| Hosted Run service | Working directory `/opt/openvibe.run`; no Link node or per-job workspace/cache was found on this host. Its service cgroup reported no CPU or memory cap at that level; `pids.max=143300`. | `openvibe-run.service` was active. No `openvibe-node` or Link worker appeared among the checked local units. The timer-driven, oneshot `openvibe-nodes.service` was inactive at capture; that is normal between runs and not evidence about execution capacity. Run-registered offers were not verified. |
+| Link worker capability (documented contract) | A paired node keeps its workspace/config local. The worker advertises only enabled `function`, `code`, or `linux` classes declared in that local config and passing the boot-time sandbox/cgroup probe. Each job supplies wall, CPU, and memory limits; the worker also enforces process, I/O, and output limits. No local Link worker was identified here to verify an actual workspace root, cache path, per-job ceiling, or class offer. | Placement is driven by Run's resource offers. [Run #307](https://github.com/OpenVibers/OpenVibe.Run/pull/307) describes desktop placement; [Run #437](https://github.com/OpenVibers/OpenVibe.Run/pull/437) describes egress on an owner's desk host. This is capability documentation, not proof that a host is currently eligible. |
+
+The local workspace, cache, per-job ceilings and advertised classes remain unverified. This local inventory does not
+establish whether Run has remote offers or whether the node reporter is healthy. A leaf cgroup reporting `max` can
+still inherit tighter CPU or memory caps from ancestors; ancestor limits were not measured. The service-scope
+values are not a safe concurrency recommendation. The historical Dell A/B labels in the systems plan still need
+direct inventory before those machines are assigned workloads.
+
+## Compute estate and selected hosting offers (2026-12-19)
+
+This is a read-only reconciliation for the Network sites-and-rooms compute item. The production Host inventory
+projection on 2026-12-19 listed **1 node** (`Oregon 1`, provider `ovh`) and **63 service entries**. It does not
+list a separate rented worker estate. Host's code can provision application machine roles, and
+[`restore-drills.md`](restore-drills.md) records service-data restore practice; neither is evidence that each
+provider VM is automatically provisioned, snapshotted, replaced, and accepted by a full-estate gate.
+
+The latest recorded backup summary (`/var/lib/openvibe-host/backup-runs/20261219-033304.json`) was **not clean**:
+**58** service records, **33 verified**, **1 ok**, **24 failed** (`ok=false`). Offsite transfer reported **ok=true**
+with **0** offsite failures. An offsite copy is useful recovery evidence, but it does not turn the 24 failed service
+records into a successful restore or prove a machine snapshot/replacement drill. No production change or restore was
+performed for this audit. Do not treat this as an estate acceptance pass.
+
+### Selected advertised offers
+
+These are selected listings, not a market floor or proof of stock. No checkout was performed for this check; tax, setup, regional
+availability, renewal terms and provider snapshot or replacement APIs were not independently verified.
+
+| Source and date | Advertised price | Listed specs | Limits of the evidence |
+| --- | --- | --- | --- |
+| [ServerHost Christmas VPS sale](https://serverhost.com/blackfriday/2026/ad.html), December 2026 | **$12.88/year** | Linux KVM, 1 GB RAM, 1 vCPU, 15 GB NVMe; unmetered transfer on a shared 1 Gbps port | Promotional price shown on the provider's brochure. Stock, renewal terms and lifecycle controls were not verified. |
+| [RackNerd VPS specials](https://www.racknerd.com/specials/), December 2026 | **$21.99/year** | KVM, 1 GB RAM, 1 vCPU, 20 GB SSD, 3 TB/month, 1 Gbps, 1 IPv4; multiple locations advertised | RackNerd says the rate recurs and provisioning is automatic after payment. No snapshot or replacement acceptance was verified. |
+| [ColoCrossing's Los Angeles dedicated offer](https://lowendtalk.com/discussion/225156/colocrossing-dedicated-server-offers-los-angeles-100tb-bandwidth-from-49-99-month/p1), 2026-12-17 | **$49.99/month** | Xeon E3-1230v5, 32 GB DDR4, 960 GB SSD, 100 TB, 1 Gbps, /30 IPv4, Los Angeles; $59.99/month alternative with E3-1270v5 and 2 TB SSD | New sales only. Neither renewal nor snapshot, replacement or workload performance was verified. |
+
+At the listed prices, the 1 GB ServerHost plan costs $9.11 less per year but offers 5 GB less disk space than the
+RackNerd plan. The original WebHostingTalk search did not identify a qualifying December offer; this is a
+search-coverage gap, not evidence that WebHostingTalk has no offers.
+
+### Expired and older offers
+
+- The [Black Friday/Cyber Monday discussion](https://lowendtalk.com/discussion/comment/4949563/) is a historical
+  discovery index, even though its first post was edited on December 16. DartNode's promotion
+  [ended November 30, 2026 at 11:59 p.m. CST](https://blog.dartnode.com/black-friday-2026-live/). Its retrospective
+  records [$99/year dedicated servers](https://dartnode.com/landing/bf-2026), and its announcement advertised a
+  $29/month Mini Dell i7 with 16 GB RAM. Those are expired offers, not a current floor or verification of the
+  thread's separate claim about an under-$30/month 32 GB dedicated option.
+- RackNerd's [Black Friday promotion](https://lowendtalk.com/discussion/223558) advertised a $15.98/year 1 GB plan.
+  That past offer, the older ServerHost $59.99/year 8 GB quote and the prior October prices are not December offers.
+
+### Decision and next evidence
+
+The inventory supports **no additional worker machine** today: only one production OVH node is inventoried, the
+latest service backup run has 24 failures, and the provider-machine lifecycle/acceptance path is not demonstrated.
+Keep the expansion decision parked until a measured Run queue trigger justifies it and a disposable-box acceptance
+check proves scripted provisioning, a restorable snapshot, replacement, and service-level acceptance. This report
+does not approve spending. The required second-engine DeepSeek research run failed for all three questions with HTTP
+402 `Insufficient Balance`; no balance was added and no API secret was exposed. Completing that required comparison
+needs the owner to decide whether to replenish the research account or waive that engine. See the selected provider listings
+above for the public price evidence used in this interim record.
+
+## ServerHost offer and observed CPU suitability (2026-12-19)
+
+The [ServerHost Christmas VPS sale](https://serverhost.com/blackfriday/2026/ad.html) lists an 8 GB Linux
+KVM plan at **$55.99/year**, with **4 vCPUs, 120 GB NVMe**, and unmetered traffic over a shared 1 Gbps port. The
+same page lists 4 GB for $29.99/year (2 vCPUs, 60 GB NVMe) and 16 GB for $111.99/year (4 vCPUs, 240 GB NVMe).
+These are the provider's brochure prices, not a checkout receipt: stock/region, initial-vs-renewal price,
+CPU model, snapshot support, provisioning API, and replacement controls are not stated there or were not checked.
+The older quote is recorded in the historical section above.
+
+| Candidate | Evidence available on 2026-12-19 | Suitability decision |
+| --- | --- | --- |
+| ServerHost 8 GB KVM, $55.99/year | The current sale page is the provider's price/spec source. A LowEndTalk review thread includes a user-posted CPU history image covering roughly July 31–August 6, with visible CPU-steal variation, and another November thread includes a contributor's report of about 90% sustained steal on a “high-performance” plan. Neither provides raw samples tied to this current 8 GB SKU, location, or host node; they are cautionary community evidence, not a measurement of this exact candidate. | **Not accepted for CPU-bound or time-bounded work.** There is no OpenVibe-owned instance or same-SKU/region benchmark, and no measured estate provisioning/snapshot/replacement acceptance. Consider only after a disposable, time-bounded trial captures at least 24 hours of steal and workload throughput in the intended region, then verify snapshot restore and replacement acceptance. No trial was started and no purchase was made. |
+
+Sources: [ServerHost sale page](https://serverhost.com/blackfriday/2026/ad.html), [LowEndTalk ServerHost review and CPU history image](https://lowendtalk.com/discussion/219868/serverhost-reviews), and [LowEndTalk November CPU-steal discussion](https://lowendtalk.com/discussion/224008/serverhost-https-vpshostingservice-co-service-is-terrible). The community reports concern shared-CPU performance but cannot establish a current SKU's expected CPU steal. The separate DeepSeek research attempts for the broader comparative brief remain blocked by HTTP 402 `Insufficient Balance`; no account balance was changed. A full cross-engine comparison still needs an owner decision to fund that required research engine or waive it.
