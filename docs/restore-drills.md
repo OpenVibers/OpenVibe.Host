@@ -49,38 +49,56 @@ event relay or subscription), Valkey on a closed port, its workers off and every
 
 ## Core move, seven-day results and rollback checkpoint (2026-12-19)
 
-This is a production read-only checkpoint, not a restore rehearsal. The current
-production host reports bare metal (`systemd-detect-virt` = `none`); its host
-inventory contains one OVH node (`openvibe-oregon`). At 13:38 UTC it had 12
-logical CPUs, 125.7 GiB RAM, a 409.3 GiB root filesystem, and the Host, Network,
-and Media services were active. The owner's 2026-12-07 decision note records
-**$71.06/month to OVH as the move to the dedicated server**. This proves the
-dedicated OVH core is live; this check does not prove the historical DNS
-cutover, a clean full-system restore on that core, or the status of any older
-VM in the OVH billing account.
+This records read-only observations, not a restore rehearsal. At 13:38 UTC the
+production machine reported bare metal (`systemd-detect-virt` = `none`), 12
+logical CPUs, 125.7 GiB RAM and a 409.3 GiB root filesystem; Host, Network and
+Media were active. The local inventory listed one node labeled
+`openvibe-oregon` under OVH. The owner's 2026-12-07 decision note records
+**$71.06/month to OVH** for the intended dedicated-server move. Neither the
+inventory label nor that decision identifies the currently running provider
+asset, verifies the current charge, or proves the DNS cutover or the old VM's
+status. Confirm the running and old assets against OVH's instance inventory and
+current billing before making a retention decision; record the matched asset
+references and billing outcome without publishing invoice or account details.
 
-The Dec 12–19 production comparison is recorded in [the operator alert
-measurement](operator-alerts.md) and [PR #620](https://github.com/OpenVibers/OpenVibe.Host/pull/620):
-host CPU averaged 41.8%, with a 99.96% sampled five-minute peak; the largest
-service event-loop p99 was 4.13 s and the largest observed lag sample was
-21.45 s. These are host/service observations, not proof of cutover readiness.
+The [operator baseline](operator-alerts.md#current-host-baseline-versus-2026-11-18-2026-12-19)
+records observations for planning. The seven-day CPU and event-loop comparison
+in [PR #620](https://github.com/OpenVibers/OpenVibe.Host/pull/620) is preliminary:
+its reported cadence and sample count do not reconcile. Before citing the
+window as verified, record exact UTC bounds, queries, step and returned
+sample counts; distinguish the largest reported service p99 from a percentile
+computed over the whole period. These measurements are not cutover or restore
+acceptance evidence.
 
-The latest production backup run, `20261219-033304` (03:33–04:35 UTC), uploaded
-one off-site file successfully and pruned one expired run, but its overall
-result was **failed**: 24 of 58 service entries failed (34 succeeded/verified).
-Do not treat the off-site upload alone as a completed restore point. The
-PostgreSQL drill log below contains no core-move rehearsal on the current host.
+The backup run at the checkpoint, `20261219-033304` (03:33–04:35 UTC), uploaded
+one off-site file and pruned one expired run, but **failed overall**:
+24 of 58 service entries failed (34 succeeded/verified). Neither an uploaded
+file nor a successful verification-only run proves a fresh, complete off-host
+restore point. The PostgreSQL drill log above contains no full core rehearsal.
 
 | Unverified item | Evidence needed before declaring it done |
 |---|---|
-| Core cutover acceptance | A successful `LIVE_DRILL` on the current core, followed by explicit route/DNS acceptance and restored service/readiness comparison. |
-| Older-VM retention/cancellation | OVH account-level instance and billing status plus an owner decision. The current host inventory lists one node and cannot establish whether a separate old VM is still billed. |
-| Rollback readiness | A clean backup run and successful off-host restore rehearsal on the current core; keep any old VM available until these pass. |
+| Core cutover acceptance | Verify the intended target against the matched provider asset, then record route/DNS and application checks for Network, Media and Live against that target. A same-host `LIVE_DRILL` is a useful service check, not proof of cutover or host-loss recovery. |
+| Host-loss recovery | Meet **all** isolated-restore checks below. Passing production readiness, a same-host drill, or restoring Live alone does not count. |
+| Old VM status and cancellation | Match the old and running assets to current OVH account/billing records. Keep any old VM available until cutover acceptance and host-loss recovery both pass and the owner approves cancellation of the identified old asset. |
 
-**Recommendation:** retain any still-running old VM until the backup failures
-are resolved and a current-core restore drill passes; then ask the owner to
-approve its cancellation after checking the OVH invoice. No purchase, DNS change,
-or cancellation was made here.
+For **host-loss recovery**, use the [new-host procedure](backups.md#disaster-recovery-a-new-host)
+on an isolated replacement that does not depend on the current host. First
+resolve the backup failures and obtain a clean off-host run with every required
+restore artifact present. Record the source host, run IDs, artifact names and
+verification results, including the PostgreSQL restore points, required
+configuration and state, and Media archive/object recovery paths. Restore
+Network, Media and Live together with their required dependencies (including
+PostgreSQL, cache/queue and object storage as applicable), using restored or
+isolated instances rather than falling back to production. Keep public traffic
+and outbound side effects disabled. Check restored data and representative flows
+across the three services (Network identity, Media object reads, and Live
+playback backed by restored Media), not just their readiness URLs. Record
+each chosen restore point's data age at the simulated loss and the elapsed time
+until the restored flows pass; compare both with the agreed recovery objectives.
+Keep the old VM if any artifact, check or objective is missing or fails.
+
+No production restore, purchase, DNS change or cancellation was made here.
 
 ## Drilling an off-host copy
 
