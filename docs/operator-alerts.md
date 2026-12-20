@@ -55,6 +55,66 @@ B2 and R2 footprints are larger than the November figures. Use this snapshot in
 place of the November values for planning; do not infer spare CPU from the
 41.8% average alone.
 
+## Hot storage budgets and production Billing evidence (2026-12-19)
+
+Read-only production snapshot at 2026-12-19 13:06 UTC. In `ov_media`, active
+revision 1 for `media.storage_policy` and `media.cost_tiers` has `{}` overrides,
+so the service defaults apply to the native-object sweep:
+
+| Native object class | Promotions/sweep | Demotions/sweep | Monthly USD ceiling | Tracked present R2 locations | Tracked bytes | Gross R2 Standard USD/month |
+|---|---:|---:|---|---:|---:|---:|
+| video | 3 | 10 | none configured | 1,014 | 1,033,816,279,823 | $15.507244 |
+| image | 3 | 10 | none configured | 0 | 0 | $0 |
+| download | 3 | 10 | none configured | 0 | 0 | $0 |
+| game-asset | 3 | 10 | none configured | 0 | 0 | $0 |
+| attachment | 3 | 10 | none configured | 0 | 0 | $0 |
+| backup | 3 | 10 | none configured | 0 | 0 | $0 |
+
+The legacy VOD sweep is separate: its defaults are **5 promotions and 10
+demotions per sweep**. The native-object policy snapshot does not establish
+whether the legacy promotion setting was overridden. Ten Media zones were
+active and none had a `quota_bytes` limit.
+
+At Media's configured R2 Standard rate of **$0.015 per decimal GB-month**
+(1 GB = 1,000,000,000 bytes), the tracked present locations imply a gross
+run rate of about **$15.51/month** if that volume stays flat. This is a
+database snapshot, not a provider inventory, metered monthly usage, or an
+invoice. The estimate excludes free allowances, credits, request charges,
+and account terms. [Cloudflare's December 8 rate notice](https://developers.cloudflare.com/changelog/post/2026-12-08-r2-pricing-update/)
+announces $0.0185/GB-month for new or resubscribed pay-as-you-go accounts from
+2027-01-01 and existing pay-as-you-go accounts from 2027-03-15; contract rates
+last until renewal. Use the actual account terms for an invoice comparison.
+
+Billing evidence:
+
+- The latest production Billing reconciliation finished at **2026-12-19
+  13:06:45 UTC** with `ok=true`; all 13 stored journal, settlement, payout,
+  receipt, subscription, and isolation checks passed. Those checks do not
+  inspect Media storage usage or reconcile the provider invoice.
+- In the last 30 days, `ov_billing.usage_records` had **zero** `media` /
+  `gb-month` readings. At capture, `ov_media.billing_periods` had **zero**
+  `gb-month` periods and `ov_media.billing_readings` had **zero** rows
+  (sent, pending, or rejected).
+
+The Media reporter defaults off (`MEDIA_BILLING_INTERVAL_MS=0`); when on it
+aggregates only production project tenants for the newest closed UTC day.
+First-party tenants without a project and sandbox tenants are excluded.
+An enabled reporter without delivery configuration can aggregate eligible
+usage but leave its readings queued. Zero rows alone do not establish the
+reporter's effective production state or mean provider cost was zero.
+
+**Pending evidence:** Confirm the deployed reporter's effective state using
+approved read-only operational evidence, without recording credentials. Then
+verify one closed UTC period with eligible usage: compare the period and
+outbox reading to Billing's accepted reading by idempotency key, project,
+subject, tier and quantity. Record pending or rejected receipts separately
+from accepted ones; do not reconstruct a missed day from current locations.
+Separately compare the provider's metered usage and invoice for its billing
+period, after accounting for account rates, allowances, operations and scope.
+Neither reconciliation is verified here. No production setting was changed;
+monthly USD ceilings and any decision to enable or repair reporting remain
+owner decisions.
+
 ## The path
 
 ```
