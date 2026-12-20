@@ -194,11 +194,10 @@ Prometheus (127.0.0.1:9090)  ──GET /api/v1/alerts──▶  ovhost alerts re
 
 ## The release UX check
 
-`ovhost browser-watch --sites live,network,…` (openvibe-browsercheck.timer, every 5 minutes; the unit lists all 52
-public sites: since 2026-10-15 the twelve products built after the first list, Tips and VIP since they were unparked,
-and since 2026-11-02 the thirteen sites launched after that, from Design to Tours; `test/browsercheck-unit.test.js`
-fails when a public service on the host is not watched) reads each watched site's
-`/release.json`. For a release it has not checked yet, or once a day, it runs
+`ovhost browser-watch --sites live,network,…` (openvibe-browsercheck.timer, every 5 minutes) reads
+`/release.json` for each watched site. The checked-in unit lists 54 site IDs at this audit;
+`test/browsercheck-unit.test.js` checks that the host’s public services are watched.
+For a new release, or once a day for an unchanged passing release, it runs
 [scripts/browser-check.js](../scripts/browser-check.js) in Chrome as the unprivileged `ovcheck` account (never
 root): routes × widths, console errors, overflow, duplicate scripts, no-JS content, axe, navigation growth.
 
@@ -254,3 +253,43 @@ sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl r
 
 Network grants the `host` principal `network.operator.alert` (Network `server/identity/principals.js`), and the
 relay uses the same credentials as release notifications, from `/etc/openvibe/host.env`.
+
+## Network, TLS, redirects and crawler reconciliation (2026-12-19)
+
+Read-only production snapshot from `ov-hil1` at 22:29 UTC:
+
+- **Zones and deployed names:** the Domains database had one active Cloudflare connection with 68 saved
+  zones, last synced on 2026-12-06 at 22:03 UTC. The audit's public NS results matched all 68 saved
+  delegations. Of 172 distinct explicit Nginx server names, 170 were at or beneath those saved zones.
+  The two unmatched names were `fc.tools` and `www.fc.tools`. At capture, `fc.tools` was delegated to
+  `george.ns.cloudflare.com` and `jillian.ns.cloudflare.com`, but it was absent from that connected
+  account's saved inventory. Public delegation does not establish account ownership. Domains also
+  had 31 active Porkbun zone rows with empty `name_servers`; there was no saved delegation to compare
+  for those rows.
+- **TLS:** Certbot listed 68 managed certificates, none marked expired; the shortest displayed remaining
+  validity was about 30 days. This whole-day display does not establish an exact 30-day cutoff.
+  `certbot.timer` was active (next run 23:13 UTC); the production-origin probe verified TLS for all
+  54 monitored public sites.
+- **Redirects and crawler endpoints:** production GETs to all 54 monitored origins finished at HTTP 200 with
+  valid TLS. Three roots redirected: `bench` to `https://openvibe.compare/ai`, `inventory` to
+  `https://openvibe.my/inventory`, and `play` to `https://openvibe.games/achievements`. All 54
+  `/robots.txt` endpoints returned HTTP 200. Fifty-two `/sitemap.xml` endpoints returned HTTP 200;
+  `billing.openvibe.network/sitemap.xml` and `sources.openvibe.network/sitemap.xml` returned 404. This probe
+  records endpoint status, not the contents of robots policies or sitemap entries.
+- **Saved browser reports:** all 54 configured sites had saved reports. Of those, 45 passed and
+  **nine site reports** showed one or more failed checks: JSON-LD (`report`, two reported failures);
+  browser errors (`chat`, `media-hub`); duplicate scripts (`community`, `bot`); axe (`network`,
+  `trade`, `community`, `blog`, `media-hub`, `tips`). The same site can fail more than one
+  check. The audit records summary counts; the underlying failed report can also retain the route
+  and viewport in `details` where available.
+- **Report freshness:** saved checks at 07:48–13:53 UTC were 8h36–14h41 old at 22:29 UTC. An unchanged
+  release's passing result can be reused for 24 hours; failed results are due for a retry after
+  30 minutes. The nine failed reports were all overdue for a retry. The timer's 22:21 UTC trigger
+  does not establish a successful check or a newly written report.
+
+Follow-up: confirm whether `fc.tools` is in the authorized Cloudflare account or is managed separately,
+and identify an authoritative source for the 31 Porkbun delegations before proposing an inventory
+refresh. Both are unverified. Confirm whether the two sitemap 404s are intentional. Match refreshed
+browser reports to the current release and inspect the applicable route and viewport before treating
+the crawler, canonical, JSON-LD or accessibility results as current. No DNS, certificate, redirect or
+site configuration was changed.
