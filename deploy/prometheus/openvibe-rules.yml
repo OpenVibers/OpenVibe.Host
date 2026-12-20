@@ -82,11 +82,11 @@ groups:
         annotations:
           summary: "{{ $labels.service }}: more than 5% of requests answered 5xx for 10 minutes"
       - alert: DiskAlmostFull
-        expr: node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} < 0.10
+        expr: node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} < 0.15
         for: 10m
         labels: { severity: page }
         annotations:
-          summary: "Root filesystem has less than 10% free ({{ $value | humanizePercentage }})"
+          summary: "Root filesystem has less than 15% free ({{ $value | humanizePercentage }})"
       - alert: MemoryLow
         expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.08
         for: 10m
