@@ -39,7 +39,7 @@ const subscriptions = startSubscriptions({
 const { stop } = gracefulStop({
     name: 'Host',
     server,
-    stop: [() => ctx.worker.stop(), () => { if (subscriptions) subscriptions.stop(); }],
+    stop: [() => ctx.worker.stop(), () => { if (subscriptions) subscriptions.stop(); }, () => (ctx.analytics ? ctx.analytics.stop() : undefined)],
     close: [
         () => ctx.outbox.stop(),
         () => ctx.stopMetrics(),

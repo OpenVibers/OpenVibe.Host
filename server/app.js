@@ -31,6 +31,7 @@ const { createRdap } = require('./catalog/rdap');
 const { createDomainCheck } = require('./catalog/domain-check');
 const { createBenchmarks } = require('./catalog/benchmarks');
 const { createCatalogApi, createCatalogPages } = require('./http/catalog');
+const { createAnalyticsCollector } = require('./analytics');
 const { renderPage, assetVersion, setRelease, twinHeader } = require('./render/layout');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -141,6 +142,10 @@ async function createApp(opts = {}) {
     app.locals.ctx = ctx;
     app.use(sharedMetrics.httpMetrics(registry).middleware);
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
+    // Analytics P1 (plan-analytics-1219): one bounded event per finished request, env-gated and inert
+    // when unconfigured. Created once per app from config.analytics (see server/analytics.js).
+    ctx.analytics = opts.analytics !== undefined ? opts.analytics : createAnalyticsCollector({ config, fetchImpl: opts.fetchImpl, log });
+    if (ctx.analytics) app.use(ctx.analytics);
     const catalogHost = new URL(config.baseUrl).hostname.toLowerCase();
     app.use((req, res, next) => {
         let hostname;
