@@ -215,7 +215,7 @@ sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl r
 Network grants the `host` principal `network.operator.alert` (Network `server/identity/principals.js`), and the
 relay uses the same credentials as release notifications, from `/etc/openvibe/host.env`.
 
-## Compute estate and low-end price floor (2026-12-19)
+## Compute estate and selected hosting offers (2026-12-19)
 
 This is a read-only reconciliation for the Network sites-and-rooms compute item. The production Host inventory
 projection on 2026-12-19 listed **1 node** (`Oregon 1`, provider `ovh`) and **63 service entries**. It does not
@@ -229,21 +229,31 @@ with **0** offsite failures. An offsite copy is useful recovery evidence, but it
 records into a successful restore or prove a machine snapshot/replacement drill. No production change or restore was
 performed for this audit. Do not treat this as an estate acceptance pass.
 
-### Market floor snapshot
+### Selected advertised offers
 
-Listings checked on 2026-12-19 are leads, not purchase verification. No checkout was submitted; stock, tax, setup,
-renewal, snapshot APIs, and automated replacement were not independently verified unless the listing states them.
+These are selected listings, not a market floor or proof of stock. No checkout was performed for this check; tax, setup, regional
+availability, renewal terms and provider snapshot or replacement APIs were not independently verified.
 
-| Source and date | Listed offer | Term/specs | Lifecycle evidence and caveat |
+| Source and date | Advertised price | Listed specs | Limits of the evidence |
 | --- | --- | --- | --- |
-| [LowEndBox RackNerd Christmas 2026](https://lowendbox.com/blog/giveaway-racknerds-massive-christmas-2026-giveaway-has-started-win-an-asus-rog-xbox-handheld-apple-airpods-pro-3-and-tons-more-get-a-1gb-vps-for-only-15-98-year/comment-page-1/), current listing | **$21.99/year** | KVM, 1 GB RAM, 1 vCPU, 20 GB SSD, 3 TB/month, 1 Gbps, 1 IPv4; listing offers multiple locations | Listing says annual recurring at same price and instant deployment. Does not document snapshots or replacement/estate acceptance. Checkout and stock not checked. |
-| [LowEndTalk ColoCrossing LA dedicated offer](https://lowendtalk.com/discussion/225156/colocrossing-dedicated-server-offers-los-angeles-100tb-bandwidth-from-49-99-month/p1), 2026-12-17 | **$49.99/month** | Xeon E3-1230v5, 32 GB DDR4, 960 GB SSD, 100 TB, 1 Gbps, /30 IPv4, Los Angeles; alternative $59.99/month with E3-1270v5 and 2 TB SSD | New sales only; listing gives no renewal or automated snapshot/replacement/acceptance evidence. Old CPU platform; assess workload benchmarks before considering. Checkout not checked. |
-| [LowEndTalk Christmas/Cyber Monday megathread](https://lowendtalk.com/discussion/comment/4949563/), edited 2026-12-16 | Advertises a **$99/year dedicated** floor and 32 GB dedicated under $30/month | Mega-thread aggregates multiple provider offers | Community explicitly says listing does not guarantee provider/service. Treat as a discovery index; individual current stock, specs, terms, and checkout must be verified. |
-| WebHostingTalk | **No qualifying current December 2026 offer surfaced** in the indexed searches for VPS/dedicated offers | No price/spec row recorded | This is a search-coverage gap, not proof that WHT has no offers. |
+| [ServerHost Christmas VPS sale](https://serverhost.com/blackfriday/2026/ad.html), December 2026 | **$12.88/year** | Linux KVM, 1 GB RAM, 1 vCPU, 15 GB NVMe; unmetered transfer on a shared 1 Gbps port | Promotional price shown on the provider's brochure. Stock, renewal terms and lifecycle controls were not verified. |
+| [RackNerd VPS specials](https://www.racknerd.com/specials/), December 2026 | **$21.99/year** | KVM, 1 GB RAM, 1 vCPU, 20 GB SSD, 3 TB/month, 1 Gbps, 1 IPv4; multiple locations advertised | RackNerd says the rate recurs and provisioning is automatic after payment. No snapshot or replacement acceptance was verified. |
+| [ColoCrossing's Los Angeles dedicated offer](https://lowendtalk.com/discussion/225156/colocrossing-dedicated-server-offers-los-angeles-100tb-bandwidth-from-49-99-month/p1), 2026-12-17 | **$49.99/month** | Xeon E3-1230v5, 32 GB DDR4, 960 GB SSD, 100 TB, 1 Gbps, /30 IPv4, Los Angeles; $59.99/month alternative with E3-1270v5 and 2 TB SSD | New sales only. Neither renewal nor snapshot, replacement or workload performance was verified. |
 
-LowEndBox's separate Black Friday RackNerd page advertised a lower **$15.98/year** 1 GB plan, but the current
-Christmas listing supersedes it with $21.99/year; keep the BF price out of the live floor. The source plan's older
-ServerHost $59.99/year 8 GB figure and all prior October prices remain historical, not current verified offers.
+At the listed prices, the 1 GB ServerHost plan costs $9.11 less per year but offers 5 GB less disk space than the
+RackNerd plan. The original WebHostingTalk search did not identify a qualifying December offer; this is a
+search-coverage gap, not evidence that WebHostingTalk has no offers.
+
+### Expired and older offers
+
+- The [Black Friday/Cyber Monday discussion](https://lowendtalk.com/discussion/comment/4949563/) is a historical
+  discovery index, even though its first post was edited on December 16. DartNode's promotion
+  [ended November 30, 2026 at 11:59 p.m. CST](https://blog.dartnode.com/black-friday-2026-live/). Its retrospective
+  records [$99/year dedicated servers](https://dartnode.com/landing/bf-2026), and its announcement advertised a
+  $29/month Mini Dell i7 with 16 GB RAM. Those are expired offers, not a current floor or verification of the
+  thread's separate claim about an under-$30/month 32 GB dedicated option.
+- RackNerd's [Black Friday promotion](https://lowendtalk.com/discussion/223558) advertised a $15.98/year 1 GB plan.
+  That past offer, the older ServerHost $59.99/year 8 GB quote and the prior October prices are not December offers.
 
 ### Decision and next evidence
 
@@ -253,17 +263,17 @@ Keep the expansion decision parked until a measured Run queue trigger justifies 
 check proves scripted provisioning, a restorable snapshot, replacement, and service-level acceptance. This report
 does not approve spending. The required second-engine DeepSeek research run failed for all three questions with HTTP
 402 `Insufficient Balance`; no balance was added and no API secret was exposed. Completing that required comparison
-needs the owner to decide whether to replenish the research account or waive that engine. See the live offers linked
-above for the built-in-search evidence used in this interim record.
+needs the owner to decide whether to replenish the research account or waive that engine. See the selected provider listings
+above for the public price evidence used in this interim record.
 
 ## ServerHost offer and observed CPU suitability (2026-12-19)
 
-The current [ServerHost Christmas VPS sale](https://serverhost.com/blackfriday/2026/ad.html) lists an 8 GB Linux
+The [ServerHost Christmas VPS sale](https://serverhost.com/blackfriday/2026/ad.html) lists an 8 GB Linux
 KVM plan at **$55.99/year**, with **4 vCPUs, 120 GB NVMe**, and unmetered traffic over a shared 1 Gbps port. The
 same page lists 4 GB for $29.99/year (2 vCPUs, 60 GB NVMe) and 16 GB for $111.99/year (4 vCPUs, 240 GB NVMe).
-These are the provider's present sale-page claims, not a checkout receipt: stock/region, initial-vs-renewal price,
+These are the provider's brochure prices, not a checkout receipt: stock/region, initial-vs-renewal price,
 CPU model, snapshot support, provisioning API, and replacement controls are not stated there or were not checked.
-The older $59.99/year 8 GB quote is not the current listed price.
+The older quote is recorded in the historical section above.
 
 | Candidate | Evidence available on 2026-12-19 | Suitability decision |
 | --- | --- | --- |
