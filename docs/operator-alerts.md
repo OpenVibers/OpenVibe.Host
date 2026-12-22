@@ -255,16 +255,28 @@ The release is its own series (`openvibe_browser_check_release_info`), so a fail
 ## Recurring errors and stuck loops
 
 `sudo ovhost errors [<service>...]` reads the last 24 hours of each service's journal (its units, every worker
-instance, its auxiliary units; read-only) and groups the error lines by shape: ids, emails, addresses, numbers, times,
-query strings and values after a secret's name are folded, so one case is one group however many lines it wrote. It
-shows the top 20 groups per service and counts the rest as `others`. A shape seen in each of the last 6 hours
-(`--stuck-hours`) is a **stuck loop**, named once with its likely cause (`grant`, `source` or `other`); the command
-then exits 1. It found Bench's outbox case of 2026-11-02 (every event retried for days without a grant and an Events
-source) by hand; this does it in one command.
+instance, its auxiliary units; read-only, with a 60-second deadline per read) and groups the error lines by shape: ids,
+emails, addresses, times, query strings, values after a secret's name and every number but an HTTP 4xx/5xx status
+(retry counts, ports, sizes) are folded, so one case is one group however many lines it wrote. A line that states its
+own level (a JSON logger's `level`, `level=` or a leading `INFO`/`WARN`/`ERROR` tag) counts only at error or worse;
+a line that states none counts at journal priority err or worse, or by an error word or status. Each group names the
+service units its lines came from (systemd's own lines count for the unit they are about), and lines from any other
+unit as `unattributed`. It shows the top 20 groups per service and counts the rest as `others`. A shape seen in each of
+the last 6 hours (`--stuck-hours`) is a **stuck loop**, named once with its likely cause (`grant`, `source` or
+`other`); the command then exits 1. It found Bench's outbox case of 2026-11-02 (every event retried for days without a
+grant and an Events source) by hand; this does it in one command.
 
-`--metrics` writes `openvibe_error_loops{service}` to the textfile collector, and the `OpenVibeErrorLoop` rule opens
-one ticket per service after 30 minutes. Nothing runs `ovhost errors --metrics` on a timer yet, so the rule is quiet
-until an operator schedules it.
+A read that failed, timed out, was capped at 50,000 lines short of the stuck window, held unparsable lines, or ran on
+a journal that does not reach back over the stuck window says so (`partial read (...)`, `not read (...)`): a loop it
+saw is real, but "no loop" is unknown, and the command exits 2.
+
+`--metrics` updates `openvibe_error_groups.prom` in the textfile collector for the services it read, and leaves every
+other service's lines as they were: `openvibe_error_loops{service}` (only when known),
+`openvibe_error_groups_read_ok{service}` (0 after a failed or partial read) and
+`openvibe_error_groups_last_run_timestamp_seconds{service}`. `OpenVibeErrorLoop` opens one ticket per service after
+30 minutes, and `OpenVibeErrorGroupsUnread` one per service whose last read failed; both ignore a measurement older
+than 3 hours. A missing textfile directory or a failed write is reported and exits 2. Nothing runs
+`ovhost errors --metrics` on a timer yet, so the rules are quiet until an operator schedules it.
 
 ## Commands
 
