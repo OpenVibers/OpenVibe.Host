@@ -75,14 +75,18 @@ The timer only knows 2xx or not. `sudo ovhost status` also reads the body a serv
 | Shown | Means |
 |---|---|
 | `ready` | a 2xx with nothing below (a plain 2xx with no body also reads `ready`) |
-| `degraded(media)` | a 2xx; the named optional checks failed or were skipped. The service still serves. `degraded(unverified)`: no check really passed |
-| `STALE(db)` | a 2xx, but the answer (`since <time>`) or a required check is older than 15 minutes, or later than now |
+| `degraded(media)` | a 2xx naming the checks in the service's `degraded` list: optional checks that failed and required checks that were skipped. The service still serves. `degraded(unverified)`: no check really passed |
+| `STALE(db)` | a 2xx, but the answer (`since <time>`) or a required check is older than 15 minutes, or more than 60 seconds later than ovhost's clock |
 | `NOT READY (503: db)` | not a 2xx; the failed required checks the service named |
 | `NOT READY (ECONNREFUSED)` | no answer |
 
-`--json` adds `state`, `checkedAt` (the service's time), `observedAt` (when ovhost asked) and the check
-names. It shows only check names and times, never a check's detail or error text. A degraded or stale
-service says nothing about any other service.
+A skipped optional check is not `degraded`: it is listed under `skipped` in `--json`, and the service
+still reads `ready` when another check passed. A time up to 60 seconds ahead (clock skew) counts as fresh.
+
+`--json` adds `state`, `checkedAt` (the service's time, rewritten as ISO 8601 UTC; a time in any other
+form is dropped), `observedAt` (when ovhost asked) and the check names. It shows only check names and
+times, never a check's detail or error text. A degraded or stale service says nothing about any other
+service.
 
 ## What it cannot see
 
