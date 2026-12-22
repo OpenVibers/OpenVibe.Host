@@ -100,6 +100,50 @@ Keep the old VM if any artifact, check or objective is missing or fails.
 
 No production restore, purchase, DNS change or cancellation was made here.
 
+## Component drill: one optional check down and back (fixture)
+
+This drill shows what an operator sees when one optional part of one service fails and then comes back.
+It is a fixture: it touches no host and no real service, and nothing in production runs it.
+[test/component-drill.test.js](../test/component-drill.test.js) runs it on every `npm test` and checks that the
+records below are exactly what today's code produces.
+
+Two made-up services, `drill-cam` and `drill-peer`, answer `/api/ready` on loopback with the real
+`openvibe-shared/ready` handler and a fixed clock. No inventory names them. `drill-cam` has a required `db` check
+and an optional `media` check. `drill-peer` has only `db`. Each step is read the two ways Host already reads
+readiness: `deploy/scripts/ready-health.sh` (the `openvibe_service_ready` metric, every 5 minutes) and the probe
+`ovhost deploy` waits on.
+
+| Time (UTC) | What happens | `drill-cam` | `drill-peer` | Metric (cam, peer) | Deploy probe |
+|---|---|---|---|---|---|
+| 2026-12-21 12:00 | all checks pass | 200, `ready` | 200, `ready` | 1, 1 | ok |
+| 2026-12-21 12:05 | `media` refuses | 200, `degraded`, `degraded: ["media"]` | 200, `ready` | 1, 1 | ok |
+| 2026-12-21 12:10 | `media` answers again | 200, `ready` | 200, `ready` | 1, 1 | ok |
+
+What the records show:
+
+- **Scope.** Only `drill-cam` and only its `media` check change. `drill-peer` and the required `db` check stay
+  the same at every step.
+- **Times.** Every check's `checked_at` is the time of its own step. The return to `ready` rests on a new check
+  at 12:10, not on an old answer.
+- **No outage.** Every answer is HTTP 200, the metric stays 1 and `ready-health.sh` exits 0, so nothing pages
+  and a deploy would not roll back. There is no incident, freeze or maintenance record: one optional check is
+  not an outage, and the recovery is the same kind of record as the failure.
+- **No failure text.** The `media` check fails with a message that holds an address and a `token=` value. The
+  records keep only names, states and times, so neither appears.
+
+Each record is one probe of one service: the HTTP code, the service's own `status`, `failed` and `degraded`
+lists, each check's state and time, the metric value and whether the deploy probe passed.
+
+<!-- component-drill-records -->
+```jsonl
+{"observed_at":"2026-12-21T12:00:00.000Z","service":"drill-cam","http":200,"status":"ready","failed":[],"degraded":[],"checks":{"db":{"status":"ok","required":true,"checked_at":"2026-12-21T12:00:00.000Z"},"media":{"status":"ok","required":false,"checked_at":"2026-12-21T12:00:00.000Z"}},"ready_metric":1,"deploy_probe_ok":true}
+{"observed_at":"2026-12-21T12:00:00.000Z","service":"drill-peer","http":200,"status":"ready","failed":[],"degraded":[],"checks":{"db":{"status":"ok","required":true,"checked_at":"2026-12-21T12:00:00.000Z"}},"ready_metric":1,"deploy_probe_ok":true}
+{"observed_at":"2026-12-21T12:05:00.000Z","service":"drill-cam","http":200,"status":"degraded","failed":[],"degraded":["media"],"checks":{"db":{"status":"ok","required":true,"checked_at":"2026-12-21T12:05:00.000Z"},"media":{"status":"fail","required":false,"checked_at":"2026-12-21T12:05:00.000Z"}},"ready_metric":1,"deploy_probe_ok":true}
+{"observed_at":"2026-12-21T12:05:00.000Z","service":"drill-peer","http":200,"status":"ready","failed":[],"degraded":[],"checks":{"db":{"status":"ok","required":true,"checked_at":"2026-12-21T12:05:00.000Z"}},"ready_metric":1,"deploy_probe_ok":true}
+{"observed_at":"2026-12-21T12:10:00.000Z","service":"drill-cam","http":200,"status":"ready","failed":[],"degraded":[],"checks":{"db":{"status":"ok","required":true,"checked_at":"2026-12-21T12:10:00.000Z"},"media":{"status":"ok","required":false,"checked_at":"2026-12-21T12:10:00.000Z"}},"ready_metric":1,"deploy_probe_ok":true}
+{"observed_at":"2026-12-21T12:10:00.000Z","service":"drill-peer","http":200,"status":"ready","failed":[],"degraded":[],"checks":{"db":{"status":"ok","required":true,"checked_at":"2026-12-21T12:10:00.000Z"}},"ready_metric":1,"deploy_probe_ok":true}
+```
+
 ## Drilling an off-host copy
 
 Scheduled backups and their encrypted off-host copies are described in [backups.md](backups.md).
