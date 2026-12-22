@@ -42,10 +42,36 @@ runTests([
     }),
     test('alerts cover the data role, and the backup metric is written only after a successful backup', () => {
         const rules = fs.readFileSync(path.join(__dirname, '..', 'deploy', 'prometheus', 'openvibe-rules.yml'), 'utf8');
-        for (const a of ['DataPostgresDown', 'DataPgBouncerDown', 'DataValkeyDown', 'DataPostgresConnectionsHigh', 'DataWalArchiveFailing', 'DataBackupStale', 'DataValkeyMemoryHigh']) assert.ok(rules.includes(`alert: ${a}`), a);
+        for (const a of ['DataPostgresDown', 'DataPgBouncerDown', 'DataValkeyDown', 'DataPostgresConnectionsHigh', 'DataWalArchiveFailing', 'DataWalArchiveBehind', 'DataBackupStale', 'DataValkeyMemoryHigh']) assert.ok(rules.includes(`alert: ${a}`), a);
         const unit = read('files/pgbackrest-backup@.service');
         assert.match(unit, /^ExecStartPost=\+\/usr\/local\/lib\/openvibe-data\/backup-metric\.sh %i$/m, 'ExecStartPost runs only after ExecStart succeeded');
         assert.match(read('files/backup-metric.sh'), /openvibe_pgbackrest_last_success_timestamp_seconds/);
+    }),
+    test('WAL goes out in parallel and compressed, and its backlog is measured', () => {
+        const p = read('provision.sh');
+        const conf = p.slice(p.indexOf('pgbackrest.conf" <<CONF'), p.indexOf('\nCONF\n'));
+        assert.match(conf, /^archive-async=y$/m);
+        assert.match(conf, /^\[global:archive-push\]\nprocess-max=4$/m, 'only the push runs four at a time; a backup keeps two');
+        assert.ok(!conf.includes('archive-push-queue-max'), 'pgBackRest drops WAL past that limit');
+        assert.match(p, /wal_compression = 'zstd'/);
+        const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'wal-metric-'));
+        const metric = () => {
+            const r = spawnSync('sh', [path.join(DIR, 'files/wal-metric.sh'), path.join(dir, 'status'), dir], { encoding: 'utf8' });
+            assert.strictEqual(r.status, 0, r.stderr);
+            return Object.fromEntries(fs.readFileSync(path.join(dir, 'openvibe_wal_archive.prom'), 'utf8').trim().split('\n').map((l) => l.replace('openvibe_wal_archive_', '').split(' ')).map(([k, v]) => [k, Number(v)]));
+        };
+        try {
+            fs.mkdirSync(path.join(dir, 'status'));
+            fs.writeFileSync(path.join(dir, 'status', '00000002000000010000000A.done'), '');
+            assert.deepStrictEqual(metric(), { waiting_segments: 0, oldest_waiting_seconds: 0 });
+            for (const [name, age] of [['00000002000000010000000B', 3600], ['00000002000000010000000C', 60]]) {
+                const f = path.join(dir, 'status', `${name}.ready`), at = Date.now() / 1000 - age;
+                fs.writeFileSync(f, ''); fs.utimesSync(f, at, at);
+            }
+            const got = metric();
+            assert.strictEqual(got.waiting_segments, 2);
+            assert.ok(got.oldest_waiting_seconds >= 3599 && got.oldest_waiting_seconds < 3700, `the oldest one: ${got.oldest_waiting_seconds}`);
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }),
     test('exporters bind loopback, archiving goes through pgBackRest, and secrets are never echoed', () => {
         const p = read('provision.sh');
