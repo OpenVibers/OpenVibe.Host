@@ -182,6 +182,21 @@ workers rather than adding a production-host fallback. Measure current and
 proposed placements under the same workload before claiming a gain. This
 document changes no routing, runner, or live setting.
 
+### `ovhost headroom`: today's readings decide batch work
+
+`ovhost headroom [--prometheus <url>] [--json]` reads four instant queries from the host's Prometheus. These are root
+disk free, 15-minute CPU busy, each service's worst event-loop `stat="p99"` over 15 minutes, and whether
+`DiskAlmostFull` or `MemoryLow` is firing. It answers three lanes:
+
+| Lane | Answer |
+|---|---|
+| batch (remux, transcode, backfills) | `run` only when every reading is present and inside its limit: disk free at least 15%, CPU at most 80%, event-loop p99 at most 0.25 s, no disk or memory alert. Otherwise `defer`, with each reason. A missing reading defers. |
+| interactive | always `serve`. It is `strained` when the slowest event loop is over its limit. Request-serving work is never moved. |
+| storage | `offload` finished media when disk free is below 20% or `DiskAlmostFull` fires, even when the CPU is busy. `keep` otherwise, and `unknown` with no disk reading. |
+
+Exit code: 0 run, 1 defer, 2 Prometheus did not answer. A batch wrapper can gate itself with `ovhost headroom && …`.
+The command only reads. It starts, stops and moves nothing, and no timer or job calls it yet.
+
 ## The path
 
 ```
