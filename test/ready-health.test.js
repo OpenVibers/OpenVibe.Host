@@ -66,6 +66,42 @@ function rawService(status, chunk, times = 1) {
     return new Promise((resolve) => s.listen(0, '127.0.0.1', () => resolve(s)));
 }
 
+/**
+ * A 200 that sends `bytes` of body and then never finishes (`end: 'stall'`, curl's 5 s limit ends it) or
+ * drops the connection (`end: 'abort'`); `end: 'finish'` completes it.
+ */
+function unfinishedService(bytes, end) {
+    const s = http.createServer((req, res) => {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'text/plain');
+        res.on('error', () => {});
+        res.write('x'.repeat(bytes), () => {
+            if (end === 'finish') res.end();
+            else if (end === 'abort') res.socket.destroy();
+        });
+    });
+    return new Promise((resolve) => s.listen(0, '127.0.0.1', () => resolve(s)));
+}
+
+/**
+ * A `date` for the script that reads the clock from the file $FAKE_CLOCK (epoch ms), so a test decides
+ * what time the script sees without waiting; anything but +%s%3N and +%s goes to the real date.
+ */
+function fakeDate(dirPath) {
+    const real = spawnSync('sh', ['-c', 'command -v date'], { encoding: 'utf8' }).stdout.trim();
+    const bin = path.join(dirPath, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'date'), `#!/bin/sh
+ms=$(cat "$FAKE_CLOCK")
+case "$1" in
+    +%s%3N) echo "$ms" ;;
+    +%s) echo $((ms / 1000)) ;;
+    *) exec ${real} "$@" ;;
+esac
+`, { mode: 0o755 });
+    return bin;
+}
+
 /** An openvibe-shared/ready body written by hand: `service`, its time and checks (each checked at `at`). */
 function readyBody(service, at, { degraded = [], failed = [], checks = {}, ...rest } = {}) {
     const all = Object.fromEntries(Object.entries(checks).map(([name, c]) => [name, { checked_at: at, latency_ms: 1, ...c }]));
@@ -107,11 +143,11 @@ function inventoryRaw(dirPath, body) {
 
 // execFile, not spawnSync: the services are servers in this process, and a blocked event loop could not
 // answer them (every service would meet a timeout instead).
-function run(inventory, textfile) {
+function run(inventory, textfile, env = {}) {
     return new Promise((resolve) => {
         execFile('bash', [SCRIPT], {
             timeout: 120000,
-            env: { ...process.env, OVHOST_INVENTORY: inventory, TEXTFILE_DIR: textfile },
+            env: { ...process.env, OVHOST_INVENTORY: inventory, TEXTFILE_DIR: textfile, ...env },
         }, (err, stdout, stderr) => resolve({ status: err ? (err.code == null ? null : err.code) : 0, stdout, stderr }));
     });
 }
@@ -357,7 +393,102 @@ runTests([
         ], 'a cut JSON body is never read by its first part; a long plain 2xx stays plain');
         const script = fs.readFileSync(SCRIPT, 'utf8');
         assert.match(script, /^BODY_MAX=262144$/m);
-        assert.match(script, /\| head -c \$\(\(BODY_MAX \+ 1\)\) > "\$body"/, 'curl writes through head, so no more than BODY_MAX+1 bytes reach the disk');
+        assert.match(script, /\| \{ head -c \$\(\(BODY_MAX \+ 1\)\) > "\$body"; cat > \/dev\/null; \}/, 'curl writes through head, so no more than BODY_MAX+1 bytes reach the disk; the rest is read and dropped');
+    }),
+    test('timeout-parity: a capped 2xx body keeps at most 256 KiB, and an answer that never finishes is still 0 as before', async () => {
+        // 1 MiB (more than the 256 KiB kept) of a 200, then: nothing more until curl's 5 s limit, a dropped
+        // connection, or a proper end. Before the body was kept, curl read all of it: the first two were a
+        // timeout or a broken answer (0), the last a 2xx (1). Keeping the first 256 KiB changes none of that.
+        const stall = await unfinishedService(1024 * 1024, 'stall');
+        const abort = await unfinishedService(1024 * 1024, 'abort');
+        const finish = await unfinishedService(1024 * 1024, 'finish');
+        const dir = base();
+        const textfile = textfileDir(dir);
+        const r = await run(inventoryFile(dir, {
+            stall: { ready: { url: originOf(stall) } },
+            abort: { ready: { url: originOf(abort) } },
+            finish: { ready: { url: originOf(finish) } },
+        }), textfile);
+        for (const s of [stall, abort, finish]) { s.closeAllConnections(); s.close(); }
+        assert.strictEqual(r.status, 1, 'an answer that never finished fails the run, as before');
+        const lines = r.stdout.trim().split('\n').filter((l) => !l.startsWith('openvibe_service_ready_last'));
+        assert.deepStrictEqual(lines, [
+            'openvibe_service_ready{service="abort"} 0',
+            'openvibe_service_ready{service="finish"} 1',
+            'openvibe_service_ready{service="stall"} 0',
+        ], 'the HTTP result is the legacy one; the kept bytes add nothing for a plain body');
+        const script = fs.readFileSync(SCRIPT, 'utf8');
+        assert.doesNotMatch(script, /-ne 23/, 'curl\'s "could not write the rest" is never taken for a finished answer');
+    }),
+    test('component-evidence: a fresh body names a degraded check only with its own fresh, agreeing evidence, judged when the answer completed', async () => {
+        // The script's clock is a file: T0 when the run starts. The `edge` service moves it 4 s on while it
+        // answers (an answer that took 4 s), so its body, 898 s old when asked, is 902 s old when it completed.
+        const T0 = Date.parse('2026-12-22T12:00:00.000Z');
+        const iso = (ms) => new Date(ms).toISOString();
+        const dir = base();
+        const clock = path.join(dir, 'clock');
+        fs.writeFileSync(clock, String(T0));
+        const fresh = iso(T0 - 1000);
+        const old = iso(T0 - 3600e3);
+        const db = { status: 'ok', required: true };
+        const failedMedia = { status: 'fail', required: false };
+        const bodies = {
+            // Current evidence: named.
+            current: readyBody('current', fresh, { degraded: ['media'], checks: { db, media: failedMedia } }),
+            // The service is fresh; the optional check's own evidence is stale, missing or contradicts the list.
+            stalemedia: readyBody('stalemedia', fresh, { degraded: ['media'], checks: { db, media: { ...failedMedia, checked_at: old } } }),
+            notime: readyBody('notime', fresh, { degraded: ['media'], checks: { db, media: { ...failedMedia, checked_at: undefined } } }),
+            noentry: readyBody('noentry', fresh, { degraded: ['media'], checks: { db } }),
+            saysok: readyBody('saysok', fresh, { degraded: ['media'], checks: { db, media: { status: 'ok', required: false } } }),
+            unlisted: readyBody('unlisted', fresh, { checks: { db, media: failedMedia } }),
+            edge: readyBody('edge', iso(T0 - 898e3), { degraded: ['media'], checks: { db, media: failedMedia } }),
+        };
+        const servers = {};
+        for (const [id, body] of Object.entries(bodies)) {
+            const s = http.createServer((req, res) => {
+                if (id === 'edge') fs.writeFileSync(clock, String(T0 + 4000));
+                res.statusCode = 200;
+                res.setHeader('content-type', 'application/json');
+                res.end(JSON.stringify(body));
+            });
+            await new Promise((resolve) => s.listen(0, '127.0.0.1', resolve));
+            servers[id] = s;
+        }
+        const textfile = textfileDir(dir);
+        const r = await run(inventoryFile(dir, Object.fromEntries(Object.keys(bodies).map((id) => [id, { ready: { url: originOf(servers[id]) } }]))), textfile, {
+            PATH: `${fakeDate(dir)}:${process.env.PATH}`,
+            FAKE_CLOCK: clock,
+        });
+        for (const s of Object.values(servers)) s.close();
+        assert.strictEqual(r.status, 0, r.stderr);
+        const lines = r.stdout.trim().split('\n');
+        assert.strictEqual(lines.filter((l) => /^openvibe_service_ready\{.*\} 1$/.test(l)).length, 7, 'every 2xx is still ready 1');
+        assert.deepStrictEqual(lines.filter((l) => l.startsWith('openvibe_service_ready_state') || l.startsWith('openvibe_service_degraded')), [
+            'openvibe_service_ready_state{service="current",state="degraded"} 1',
+            'openvibe_service_degraded{service="current",check="media"} 1',
+            'openvibe_service_ready_state{service="edge",state="stale"} 1',
+            'openvibe_service_ready_state{service="noentry",state="degraded"} 1',
+            'openvibe_service_degraded{service="noentry",check="_unverified"} 1',
+            'openvibe_service_ready_state{service="notime",state="degraded"} 1',
+            'openvibe_service_degraded{service="notime",check="_unverified"} 1',
+            'openvibe_service_ready_state{service="saysok",state="degraded"} 1',
+            'openvibe_service_degraded{service="saysok",check="_unverified"} 1',
+            'openvibe_service_ready_state{service="stalemedia",state="degraded"} 1',
+            'openvibe_service_degraded{service="stalemedia",check="_unverified"} 1',
+            'openvibe_service_ready_state{service="unlisted",state="degraded"} 1',
+            'openvibe_service_degraded{service="unlisted",check="_unverified"} 1',
+        ], 'only current evidence names media; the rest stay degraded with no component named');
+        // The same reading `ovhost status` makes, at the time each answer completed.
+        const { readyState } = require('../lib/ready-state');
+        for (const [id, body] of Object.entries(bodies)) {
+            const nowMs = id === 'current' ? T0 : T0 + 4000;   // services run in id order; edge moved the clock
+            const st = readyState({ ok: true, status: 200, body: JSON.stringify(body) }, { nowMs, service: id });
+            const state = lines.find((l) => l.startsWith(`openvibe_service_ready_state{service="${id}"`));
+            assert.ok(state && state.includes(`state="${st.state}"`), `${id}: the script says what status says (${st.state})`);
+            const named = lines.filter((l) => l.startsWith(`openvibe_service_degraded{service="${id}"`)).map((l) => l.match(/check="([^"]+)"/)[1]);
+            assert.deepStrictEqual(named, st.state === 'degraded' ? (st.degraded.length ? st.degraded : ['_unverified']) : [], id);
+        }
+        assert.ok(!/check="media"\} 1$/m.test(lines.filter((l) => !l.includes('service="current"')).join('\n')), 'no other service names media');
     }),
     test('all 2xx exits 0, a service without a ready URL is skipped, and the file is replaced in one rename', async () => {
         const live = await service(200);

@@ -49,12 +49,40 @@ runTests([
     test('a plain 2xx stays ready; odd names, times and text from the body are never repeated', () => {
         assert.strictEqual(readyState({ ok: true, status: 200, body: 'OK' }, { nowMs: NOW }).state, 'ready');
         assert.strictEqual(readyState({ ok: true, status: 204, body: '' }, { nowMs: NOW }).state, 'ready');
-        const odd = readyState(ok({ status: 'degraded', checked_at: ago(1), degraded: ['media', '<script>', 'x y', 7], error: 'postgres://u:p@db', checks: { db: check(ago(1)) } }), { nowMs: NOW });
+        const odd = readyState(ok({ status: 'degraded', checked_at: ago(1), degraded: ['media', '<script>', 'x y', 7], error: 'postgres://u:p@db', checks: { db: check(ago(1)), media: check(ago(1), false, 'fail') } }), { nowMs: NOW });
         assert.deepStrictEqual(odd, { state: 'degraded', checkedAt: ago(1), failed: [], degraded: ['media'], skipped: [], stale: [], unverified: [], answeredAs: null });
         const badCheck = readyState(ok({ status: 'ready', checked_at: ago(1), checks: { db: check(ago(1)), 'Bad Name': check(ago(99999)) } }), { nowMs: NOW });
         assert.deepStrictEqual([badCheck.state, badCheck.unverified, readyLabel(badCheck)], ['unverified', ['checks'], 'UNVERIFIED(checks)']);
     }),
 
+    test('component-evidence: a fresh answer names a degraded check only with its own fresh evidence that agrees with the list', async () => {
+        const base = { ready: true, status: 'degraded', checked_at: ago(1), failed: [], degraded: ['media'], skipped: [] };
+        const st = (checks, over = {}) => { const r = readyState(ok({ ...base, checks, ...over }), { nowMs: NOW }); return [r.state, r.degraded, readyLabel(r)]; };
+        const db = check(ago(1));
+        // Current evidence: named.
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'fail') }), ['degraded', ['media'], 'degraded(media)']);
+        assert.deepStrictEqual(st({ db, cache: check(ago(1), true, 'skipped') }, { degraded: ['cache'], skipped: ['cache'] }), ['degraded', ['cache'], 'degraded(cache)']);
+        // Stale, missing or contradictory evidence for the optional check: still degraded, nothing named.
+        const none = ['degraded', [], 'degraded(unverified)'];
+        assert.deepStrictEqual(st({ db, media: check(ago(STALE_SECONDS + 5), false, 'fail') }), none, 'stale');
+        assert.deepStrictEqual(st({ db, media: check(new Date(NOW + (SKEW_SECONDS + 5) * 1000).toISOString(), false, 'fail') }), none, 'ahead of the clock');
+        assert.deepStrictEqual(st({ db, media: { status: 'fail', required: false } }), none, 'no time');
+        assert.deepStrictEqual(st({ db, media: check('yesterday', false, 'fail') }), none, 'no usable time');
+        assert.deepStrictEqual(st({ db }), none, 'no entry');
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false) }), none, 'listed, but its check passed');
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'skipped') }), none, 'listed, but its optional check was skipped');
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'fail') }, { status: 'ready', degraded: [] }), none, 'its check failed, but the list leaves it out');
+
+        // ovhost status shows the same, read at the time the answer completed.
+        const host = scenario();
+        const now = host.exec.now();
+        const at = (s) => new Date(now - s * 1000).toISOString();
+        host.http.set('http://127.0.0.1:3000/api/ready', () => ({ status: 200, body: { ...base, service: 'live', checked_at: at(1), checks: { db: check(at(1)), media: check(at(STALE_SECONDS * 2), false, 'fail') } } }));
+        const r = await host.cli('status', 'live');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.match(r.out, /^live +[0-9a-f]{12} degraded\(unverified\) /m);
+        assert.doesNotMatch(r.out, /degraded\(media\)/, 'stale evidence is not today\'s degraded media');
+    }),
     test('ovhost status names one service degraded and one stale without marking any other service', async () => {
         const host = scenario();
         const now = host.exec.now();
@@ -213,9 +241,9 @@ runTests([
         assert.deepStrictEqual([listed.state, listed.failed], ['not_ready', ['db']]);
         assert.strictEqual(readyState({ ok: true, status: 200, body: '{"ready":false}' }, { nowMs: NOW }).state, 'not_ready');
         assert.strictEqual(readyState({ ok: true, status: 200, body: '{"status":"not_ready"}' }, { nowMs: NOW }).state, 'not_ready');
-        // A failed optional check the body did not list is still degraded, not green.
+        // A failed optional check the body did not list is still degraded, not green; the contradiction names no check.
         const optional = readyState(ok({ status: 'ready', checked_at: ago(1), degraded: [], checks: { db: check(ago(1)), media: check(ago(1), false, 'fail') } }), { nowMs: NOW });
-        assert.deepStrictEqual([optional.state, optional.degraded], ['degraded', ['media']]);
+        assert.deepStrictEqual([optional.state, optional.degraded, readyLabel(optional)], ['degraded', [], 'degraded(unverified)']);
 
         // Structured evidence without a usable body or time.
         const un = (probe) => { const r = readyState(probe, { nowMs: NOW }); return [r.state, r.unverified]; };

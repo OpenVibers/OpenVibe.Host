@@ -139,15 +139,17 @@ N=0
 while IFS=$'\t' read -r id identity cfg; do
     [ -n "$id" ] || continue
     body=$TMP/body-$((N++))
-    observed=$(date +%s%3N)
-    # At most BODY_MAX+1 bytes of the body are kept (the +1 tells a cut body). When head stops reading,
-    # curl exits 23 (it could not write the rest): the answer and its code still came. curl prints nothing
-    # but the code to stderr (-s), so the code file holds three digits or the answer did not come.
+    # At most BODY_MAX+1 bytes of the body are kept (the +1 tells a cut body); the rest is still read and
+    # dropped, so curl sees the whole answer and its exit code is what it always was: an answer that does
+    # not finish within 5 s is a timeout (000), however much of it came. curl prints nothing but the code to
+    # stderr (-s), so the code file holds three digits or the answer did not come.
     curl -s -o - --max-time 5 --connect-timeout 5 -w '%{stderr}%{http_code}' -K "$cfg" 2>"$body.code" \
-        | head -c $((BODY_MAX + 1)) > "$body"
+        | { head -c $((BODY_MAX + 1)) > "$body"; cat > /dev/null; }
     rc=${PIPESTATUS[0]}
+    # The body is judged at the time its answer completed, as `ovhost status` judges it (lib/commands/status.js).
+    observed=$(date +%s%3N)
     code=$(cat "$body.code" 2>/dev/null)
-    if { [ "$rc" -ne 0 ] && [ "$rc" -ne 23 ]; } || ! [[ $code =~ ^[0-9]{3}$ ]]; then code=000; fi
+    if [ "$rc" -ne 0 ] || ! [[ $code =~ ^[0-9]{3}$ ]]; then code=000; fi
     case "$code" in
         2??) value=1 ;;
         *)   value=0; FAILED=$((FAILED + 1)) ;;
@@ -159,7 +161,9 @@ done < "$TMP/probes"
 # What each answer's body says, read by lib/ready-state.js exactly as `ovhost status` reads it: bound to the
 # service asked (another service's answer is wrong_service and none of its checks are this one's), fresh
 # (an old answer is stale, not degraded now) and complete (evidence that cannot be checked, or a body cut at
-# BODY_MAX, is unverified). A 2xx that reads ready, and a plain 2xx (no readiness JSON), write nothing here;
+# BODY_MAX, is unverified), at the time the answer completed. A check is named only with its own fresh entry
+# in `checks` that agrees with the `degraded` list; stale, missing or contradictory evidence names none.
+# A 2xx that reads ready, and a plain 2xx (no readiness JSON), write nothing here;
 # a non-2xx writes only wrong_service, since 0 already says not ready. Only a 2xx that reads degraded writes
 # openvibe_service_degraded, for the check names it gives (the shared pattern, at most 20). None of this
 # changes openvibe_service_ready or the exit code.
