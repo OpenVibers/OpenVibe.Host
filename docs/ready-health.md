@@ -52,8 +52,18 @@ the others — reaches `/etc/prometheus/rules/openvibe.yml`.
 - `OpenVibeServiceReadyMissed` fires when `openvibe_service_ready_last_run_timestamp` is more than
   20 minutes old (or is absent), severity `page`: the probe itself has stopped, so every service would
   look fine.
+- `OpenVibeServiceDegraded` fires when a service has had an `openvibe_service_degraded` line for an hour,
+  severity `ticket` (a high-priority item, never a page): the service answers 2xx but its
+  `openvibe-shared/ready` body names degraded checks (an optional check failed, or a required one was
+  skipped; `_unverified` when no check really passed). It still serves, so nobody is woken:
+  > `cam` has answered ready but degraded for an hour (checks: media): it still serves; sudo ovhost status cam
 
-Both travel the usual path ([operator-alerts.md](operator-alerts.md)).
+  One alert per service, whatever checks it names: when its degraded checks change, the hour goes on. It
+  names only that service, never the host. It holds only while the probe's last run is under 20 minutes
+  old: a stopped probe leaves its last file in place, and that is `OpenVibeServiceReadyMissed`, not a
+  degraded service. It resolves on the first run after the service reads healthy again.
+
+All three travel the usual path ([operator-alerts.md](operator-alerts.md)).
 
 ## Install (once)
 
