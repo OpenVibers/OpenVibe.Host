@@ -99,6 +99,32 @@ runTests([
             assert.strictEqual(fires(got, got.measured_timestamp_seconds + 1800 + 1), true, 'a measure 30 minutes old pages like a backlog');
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     }),
+    test('a failed scan keeps the last sample: the collector exits nonzero and the old backlog still ages', () => {
+        const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'wal-metric-'));
+        try {
+            const status = path.join(dir, 'status'), prom = path.join(dir, 'openvibe_wal_archive.prom');
+            fs.mkdirSync(status);
+            const f = path.join(status, '000000020000000100000020.ready'), at = Date.now() / 1000 - 7200;
+            fs.writeFileSync(f, ''); fs.utimesSync(f, at, at);
+            const backlog = walMetric(status, dir);
+            assert.strictEqual(backlog.waiting_segments, 1);
+            const sample = fs.readFileSync(prom, 'utf8');
+            const scan = () => spawnSync('sh', [path.join(DIR, 'files/wal-metric.sh'), status, dir], { encoding: 'utf8' });
+            const kept = (r, why) => {
+                assert.notStrictEqual(r.status, 0, `${why}: the collector must fail`);
+                assert.match(r.stderr, /the last sample is kept/);
+                assert.strictEqual(fs.readFileSync(prom, 'utf8'), sample, `${why}: the old backlog sample is not replaced by "nothing waits since now"`);
+                assert.ok(!fs.existsSync(`${prom}.tmp`), `${why}: no half-written file is left`);
+            };
+            // An unreadable directory (root reads it anyway, so only as another user).
+            if (process.getuid && process.getuid() !== 0) {
+                fs.chmodSync(status, 0o000);
+                try { kept(scan(), 'unreadable archive_status'); } finally { fs.chmodSync(status, 0o755); }
+            }
+            fs.rmSync(status, { recursive: true, force: true });
+            kept(scan(), 'missing archive_status');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }),
     test('the metric reads PostgreSQL\'s own pg_wal/archive_status by default, the queue async pgBackRest works from', () => {
         const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'wal-metric-'));
         try {

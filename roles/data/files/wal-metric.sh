@@ -12,8 +12,17 @@
 set -eu
 wal=${1:-$(runuser -u postgres -- psql -XqAt -d postgres -c 'show data_directory')/pg_wal/archive_status}
 f="${2:-/var/lib/prometheus/node-exporter}/openvibe_wal_archive.prom"
-waiting=$(find "$wal" -maxdepth 1 -name '*.ready' | wc -l)
-oldest=$(find "$wal" -maxdepth 1 -name '*.ready' -printf '%T@\n' | sort -n | head -n 1 | cut -d. -f1)
+# One scan, and it must succeed: a pipeline would hide find's failure behind wc's status, and an unreadable or missing
+# directory would publish "nothing waits since now" over the last good sample, silencing the alert while WAL piles up.
+# On failure the old file stays, ages, and pages.
+[ -d "$wal" ] || { echo "wal-metric: $wal is not a directory; the last sample is kept" >&2; exit 1; }
+times=$(find "$wal" -maxdepth 1 -name '*.ready' -printf '%T@\n') || { echo "wal-metric: cannot read $wal; the last sample is kept" >&2; exit 1; }
+waiting=0
+oldest=
+if [ -n "$times" ]; then
+    waiting=$(printf '%s\n' "$times" | wc -l)
+    oldest=$(printf '%s\n' "$times" | sort -n | head -n 1 | cut -d. -f1)
+fi
 now=$(date +%s)
 {
     printf 'openvibe_wal_archive_waiting_segments %s\n' "$((waiting))"

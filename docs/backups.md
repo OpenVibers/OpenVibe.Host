@@ -70,8 +70,9 @@ node_exporter's textfile collector:
 - `DataWalArchiveBehind` fires when the oldest WAL segment has waited over **30 minutes** for the repository
   (`time() - openvibe_wal_archive_oldest_waiting_timestamp_seconds`, written every five minutes by `wal-metric.timer`, with
   `openvibe_wal_archive_waiting_segments` and `openvibe_wal_archive_measured_timestamp_seconds`). The metric is a timestamp,
-  so a timer that stopped leaves a file that keeps ageing and fires the same alert: check
-  `systemctl status wal-metric.timer` when the measured time is old. pgBackRest sends four segments at a time
+  so a timer that stopped leaves a file that keeps ageing and fires the same alert; so does a scan that fails (an
+  unreadable or missing `archive_status`): the collector exits nonzero and keeps the last sample. Check
+  `systemctl status wal-metric.timer wal-metric.service` when the measured time is old. pgBackRest sends four segments at a time
   (`archive-async`); see what waits with `ls <data directory>/pg_wal/archive_status | grep -c ready`, and what it does in
   `/var/log/pgbackrest/openvibe-archive-push-async.log`. With `archive-async` the queue is still `pg_wal/archive_status`:
   the async process reads the `.ready` files there and sends the segments from `pg_wal` to the repository, and the spool
