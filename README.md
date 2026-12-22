@@ -364,6 +364,13 @@ Reporting a vulnerability: [SECURITY.md](SECURITY.md). Stage B's threat review (
   Network staff user; affiliate links are marked and never change the order. Engine URLs answer 410.
 - **Egress.** The service calls only its configured Network, Events, Sources and Community hosts; `ovhost` calls the host's own
   services, Network, Events, Prometheus and the backup bucket.
+- **Agent access.** The access broker (openvibe-agents `docs/access.md`) is meant to reach the host as `ovbroker`. Its key
+  is forced to `/usr/local/bin/ovx-gate` with `restrict`, and the user may sudo `/usr/local/bin/ovhost` and nothing else.
+  `sudo ovhost access-gate` checks that setup and changes nothing. Exit 0 means installed and restricted; it also lists
+  the commands the gate lets through. Exit 2 means either nothing is installed (the broker still uses the owner's ssh
+  login) or the setup is loose: a key without the forced command, `pty` or forwarding turned back on, sudo beyond
+  ovhost, an admin group, or a gate others can write. Run it after the one-time install and before
+  `ov access ssh-setup <target> --installed` switches the broker to its key.
 
 ## Development
 
