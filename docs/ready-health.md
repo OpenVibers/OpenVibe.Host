@@ -74,19 +74,28 @@ The timer only knows 2xx or not. `sudo ovhost status` also reads the body a serv
 
 | Shown | Means |
 |---|---|
-| `ready` | a 2xx with nothing below (a plain 2xx with no body also reads `ready`) |
+| `ready` | a 2xx with nothing below (a plain 2xx with no body, text, or JSON without any readiness fields also reads `ready`) |
 | `degraded(media)` | a 2xx naming the checks in the service's `degraded` list: optional checks that failed and required checks that were skipped. The service still serves. `degraded(unverified)`: no check really passed |
 | `STALE(db)` | a 2xx, but the answer (`since <time>`) or a required check is older than 15 minutes, or more than 60 seconds later than ovhost's clock |
+| `UNVERIFIED(checked_at)` | a 2xx whose readiness body cannot be checked: JSON that does not parse or was cut off (`body`), no `service` (`service`), no ISO `checked_at`, `checks` that are not named checks (`checks`), or a required check with no ISO time (its name). Not ready |
+| `NOT READY (200: db)` | a 2xx whose body says it is not ready: `ready: false`, status `not_ready`, a `failed` name, or a required check that did not pass |
+| `NOT READY (answered as chat)` | the body names another service: none of its checks, times or failures are shown for this one |
 | `NOT READY (503: db)` | not a 2xx; the failed required checks the service named |
 | `NOT READY (ECONNREFUSED)` | no answer |
+
+A readiness body must name the service asked about in `service`: its inventory id, or the entry's
+`ready.service` when the service calls itself something else. A body naming another service, or none,
+never supplies this service's readiness, checks or failures.
 
 A skipped optional check is not `degraded`: it is listed under `skipped` in `--json`, and the service
 still reads `ready` when another check passed. A time up to 60 seconds ahead (clock skew) counts as fresh.
 
 `--json` adds `state`, `checkedAt` (the service's time, rewritten as ISO 8601 UTC; a time in any other
-form is dropped), `observedAt` (when ovhost asked) and the check names. It shows only check names and
-times, never a check's detail or error text. A degraded or stale service says nothing about any other
-service.
+form is dropped), `observedAt` (when ovhost asked), the check names, `unverified` (what could not be
+checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
+`STALE`: a 2xx the body does not contradict, bound to this service, with evidence that can be checked.
+It shows only check names and times, never a check's detail or error text. A degraded or stale service
+says nothing about any other service.
 
 ## What it cannot see
 
