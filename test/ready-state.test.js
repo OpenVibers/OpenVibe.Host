@@ -103,7 +103,8 @@ runTests([
         const text = await host.cli('status');
         assert.strictEqual(text.code, 0, text.out);
         assert.doesNotMatch(text.out, /forged/, 'no text from checked_at in the table');
-        for (const line of text.out.split('\n').filter(Boolean)) assert.match(line, /^(live|media|tools|sites|events) /, `one row per service: ${JSON.stringify(line)}`);
+        // One row per service, each followed by its indented revisions line (code, process, descriptor, pins).
+        for (const line of text.out.split('\n').filter(Boolean)) assert.match(line, /^(?:(live|media|tools|sites|events) | {11}code )/, `one row per service: ${JSON.stringify(line)}`);
         assert.match(text.out, new RegExp(`^live +[0-9a-f]{12} STALE\\(since ${old.toISOString().replace(/\./g, '\\.')}\\) `, 'm'));
         assert.match(text.out, /^events +[0-9a-f]{12} UNVERIFIED\(checked_at\) /m);
 
