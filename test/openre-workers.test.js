@@ -9,7 +9,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { scenario, push, test, runTests, SECRET } = require('./helpers');
+const { scenario, push, test, runTests, SECRET, sharedReady } = require('./helpers');
 const { normalise } = require('../lib/inventory');
 
 const EXAMPLE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'host.example.json'), 'utf8'));
@@ -64,13 +64,14 @@ async function openreHost({ workersRunning = true } = {}) {
 
     const health = '{"status":"ok","service":"openre-api","version":"0.1.0","release":"dev"}';
     const robots = 'User-agent: *\nAllow: /$\n';
-    host.http.set('http://127.0.0.1:4500/api/ready', () => ({ status: 200, body: { status: 'ready' } }));
+    host.http.set('http://127.0.0.1:4500/api/ready', () => ({ status: 200, body: sharedReady('openre', host.exec.now()) }));
     host.http.set('http://127.0.0.1:4500/api/health', () => ({ status: 200, body: health }));
     host.http.set('http://127.0.0.1:4500/robots.txt', () => ({ status: 200, body: robots }));
     // The API's own status probe counts protected sessions over psql; the drill counts the same
     // tables in the restored scratch database.
     const counts = { stream_definitions: 1, ingest_keys: 1, destinations: 0, migration_map: 0 };
     host.psqlHandler = (database, sql) => {
+        if (/pg_database_size/.test(sql)) return undefined;   // the fake's own answer
         if (/pg_stat_archiver/i.test(sql)) return [{ n: String(host.pgArchiver.failed_count) }];
         const m = /FROM "([a-z_]+)"/.exec(sql);
         return [{ n: String(m ? (counts[m[1]] || 0) : 0) }];
