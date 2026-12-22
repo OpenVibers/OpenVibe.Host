@@ -184,15 +184,17 @@ document changes no routing, runner, or live setting.
 
 ### `ovhost headroom`: today's readings decide batch work
 
-`ovhost headroom [--prometheus <url>] [--json]` reads four instant queries from the host's Prometheus. These are root
-disk free, 15-minute CPU busy, each service's worst event-loop `stat="p99"` over 15 minutes, and whether
-`DiskAlmostFull` or `MemoryLow` is firing. It answers three lanes:
+`ovhost headroom [--prometheus <url>] [--json]` reads five instant queries and the alert-rule state from the host's
+Prometheus. The queries are root disk free, 15-minute CPU busy, each service's worst event-loop `stat="p99"` over
+15 minutes, whether `DiskAlmostFull` or `MemoryLow` is firing, and which scrape targets are up. `/api/v1/rules` shows
+whether those two rules are installed and evaluating. The declared services are the inventory's scrape jobs
+(`scripts/prometheus-config.js`). It answers three lanes:
 
 | Lane | Answer |
 |---|---|
-| batch (remux, transcode, backfills) | `run` only when every reading is present and inside its limit: disk free at least 15%, CPU at most 80%, event-loop p99 at most 0.25 s, no disk or memory alert. Otherwise `defer`, with each reason. A missing reading defers. |
+| batch (remux, transcode, backfills) | `run` only when every reading is usable and inside its limit: disk free at least 15%, CPU at most 80%, event-loop p99 at most 0.25 s for every declared service, no disk or memory alert. Each declared service and the node target must be up. `DiskAlmostFull` and `MemoryLow` must be installed and evaluated healthily within the last 3 minutes, because an empty firing list proves nothing without them. Otherwise `defer`, with each reason. A missing, NaN, null or empty sample, a partial (warned) answer, more than one series where one is expected, and an unreadable inventory all defer. A real 0 is a reading. |
 | interactive | always `serve`. It is `strained` when the slowest event loop is over its limit. Request-serving work is never moved. |
-| storage | `offload` finished media when disk free is below 20% or `DiskAlmostFull` fires, even when the CPU is busy. `keep` otherwise, and `unknown` with no disk reading. |
+| storage | `offload` finished media when disk free is below 20% or `DiskAlmostFull` fires, even when the CPU is busy or the rules are unverified. `keep` otherwise, and `unknown` with no disk reading. |
 
 Exit code: 0 run, 1 defer, 2 Prometheus did not answer. A batch wrapper can gate itself with `ovhost headroom && …`.
 The command only reads. It starts, stops and moves nothing, and no timer or job calls it yet.
