@@ -122,6 +122,106 @@ runTests([
         await loose(host, /lets the caller choose what runs as root/);
     }),
 
+    test('the generator\'s other shapes pass: a plain journalctl read and an optional argument', async () => {
+        const host = installed();
+        const extra = [
+            "re_journal_unit='^openvibe-[a-z0-9][a-z0-9.-]{0,40}[.](service|socket|timer)$'", "re_journal_tail='^[0-9]{1,4}$'",
+            '# journal',
+            'if [[ $n -eq 6 && "${w[0]}" == \'journalctl\' && "${w[1]}" == \'-u\' && "${w[2]}" =~ $re_journal_unit && "${w[3]}" == \'-n\' && "${w[4]}" =~ $re_journal_tail && "${w[5]}" == \'--no-pager\' ]]; then log "ok: journal $cmd"; exec "${w[@]}"; fi',
+            "re_deploy_opt='^--(wait-idle|restart)$'",
+            '# deploy',
+            'if [[ $n -eq 5 && "${w[0]}" == \'sudo\' && "${w[1]}" == \'ovhost\' && "${w[2]}" == \'deploy\' && "${w[3]}" =~ $re_deploy_svc && "${w[4]}" =~ $re_deploy_opt ]]; then log "ok: deploy $cmd"; exec sudo -n -- "${w[@]:1}"; fi',
+        ].join('\n');
+        host.put('/usr/local/bin/ovx-gate', GATE.replace(/\ndeny\n$/, () => `\n${extra}\ndeny\n`), { mode: 0o755 });
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.match(r.out, /allow +journal +journalctl -u <unit> -n <tail> --no-pager/);
+        assert.match(r.out, /allow +deploy +sudo ovhost deploy <svc> <opt>/);
+    }),
+
+    test('a match that runs something else than the word it checked is loose', async () => {
+        // The payload: the ping match runs a shell instead of its own words.
+        let host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace('log "ok: ping $cmd"; exec "${w[@]}"', 'log "ok: ping $cmd"; exec /bin/bash'), { mode: 0o755 });
+        await loose(host, /line 15 runs `log "ok: ping \$cmd"; exec \/bin\/bash`: a match may only log and run/);
+        // A plain line outside any match (no exec keyword at all) runs before deny.
+        host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace(/\ndeny\n$/, '\n/bin/bash -i\ndeny\n'), { mode: 0o755 });
+        await loose(host, /line 19 is not part of the generated gate: \/bin\/bash -i/);
+        // A literal program that is a shell.
+        host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace('"${w[0]}" == \'echo\' && "${w[1]}" == \'ok\'', '"${w[0]}" == \'bash\' && "${w[1]}" == \'-i\''), { mode: 0o755 });
+        await loose(host, /line 15 runs bash: without sudo the gate may run only echo, journalctl/);
+        // sudo of a literal program that is not ovhost.
+        host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace('"${w[1]}" == \'ovhost\'', '"${w[1]}" == \'bash\''), { mode: 0o755 });
+        await loose(host, /line 18 runs bash as root: only ovhost may/);
+        // A changed preamble: the safe-character check no longer refuses anything.
+        host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace("safe='^[A-Za-z0-9 ._:/=,@+-]*$'", "safe='.*'"), { mode: 0o755 });
+        await loose(host, /line 10 is not the generated preamble's/);
+    }),
+
+    test('a condition the generator does not write, or an open argument regex, is loose', async () => {
+        // `|| …` is evaluated at the top level of [[ ]]: `bash …` (two words) would run through the ping match.
+        let host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace('"${w[1]}" == \'ok\' ]]', '"${w[1]}" == \'ok\' || "${w[0]}" == \'bash\' ]]'), { mode: 0o755 });
+        await loose(host, /line 15 has a condition the generator does not write: "\$\{w\[1\]\}" == 'ok' \|\| "\$\{w\[0\]\}" == 'bash'/);
+        host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace("re_deploy_svc='^[a-z0-9][a-z0-9._-]{0,47}$'", "re_deploy_svc='.*'"), { mode: 0o755 });
+        await loose(host, /line 16: re_deploy_svc is not anchored/);
+        host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace("re_deploy_svc='^[a-z0-9][a-z0-9._-]{0,47}$'", () => "re_deploy_svc='^[a-z0-9]+|.*$'"), { mode: 0o755 });
+        await loose(host, /line 16: re_deploy_svc has an alternative outside parentheses/);
+        host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace("re_deploy_svc='^[a-z0-9][a-z0-9._-]{0,47}$'", () => "re_deploy_svc='^.+$'"), { mode: 0o755 });
+        await loose(host, /line 16: re_deploy_svc accepts \/bin\/bash: the caller could pass a path or any option/);
+        // A regex used before (or without) its definition.
+        host = installed();
+        host.put('/usr/local/bin/ovx-gate', GATE.replace("re_deploy_svc='^[a-z0-9][a-z0-9._-]{0,47}$'\n", ''), { mode: 0o755 });
+        await loose(host, /uses \$re_deploy_svc before it is defined/);
+    }),
+
+    test('a second command= next to the gate\'s is loose', async () => {
+        const host = installed();
+        host.put('/home/ovbroker/.ssh/authorized_keys', `${FORCED},command="/bin/bash" ssh-ed25519 ${KEY} x\n`, { mode: 0o600, owner: 'ovbroker' });
+        await loose(host, /key 1 has 2 command= options: only the one forcing \/usr\/local\/bin\/ovx-gate may be there/);
+    }),
+
+    test('sudo through a group, a uid or an include outside sudoers.d is loose', async () => {
+        let host = installed();
+        host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu\novagents:x:1500:ovbroker\novbroker:x:1001:\n');
+        host.put('/etc/sudoers.d/agents', '%ovagents ALL=(ALL:ALL) ALL\n', { mode: 0o440 });
+        await loose(host, /agents gives ovbroker \(as %ovagents\) more than \/usr\/local\/bin\/ovhost: %ovagents ALL=\(ALL:ALL\) ALL/);
+        host = installed();
+        host.put('/etc/sudoers.d/by-gid', '%#1001 ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /by-gid gives ovbroker \(as %#1001\) more than/);
+        host = installed();
+        host.put('/etc/sudoers.d/by-uid', '#1001 ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /by-uid gives ovbroker \(as #1001\) more than/);
+        host = installed();
+        host.put('/etc/sudoers.d/everyone', 'ALL ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /everyone gives ovbroker \(as ALL\) more than/);
+        host = installed();
+        host.put('/etc/sudoers', `${host.read('/etc/sudoers')}@include /etc/sudoers.local\n`, { mode: 0o440 });
+        host.put('/etc/sudoers.local', 'ovbroker ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /\/etc\/sudoers.local gives ovbroker more than/);
+        // Relative to the including file, and the old #include spelling.
+        host = installed();
+        host.put('/etc/sudoers', `${host.read('/etc/sudoers')}#include extra/more\n`, { mode: 0o440 });
+        host.put('/etc/extra/more', 'ovbroker ALL=(root) NOPASSWD: /usr/local/bin/ovhost, /bin/bash\n', { mode: 0o440 });
+        await loose(host, /\/etc\/extra\/more gives ovbroker more than/);
+        // An included file others can write is root for them, whoever it names today.
+        host = installed();
+        host.put('/etc/sudoers', `${host.read('/etc/sudoers')}@includedir /opt/sudo\n`, { mode: 0o440 });
+        host.put('/opt/sudo/open', 'Defaults env_reset\n', { mode: 0o666 });
+        await loose(host, /\/opt\/sudo\/open must be root's and writable by root only/);
+        // A uid-like line is not dropped as a comment, but an ordinary comment still is.
+        host = installed();
+        host.put('/etc/sudoers.d/ovbroker-openvibe-ovh', "# ovbroker ALL=(ALL) ALL is what we do not want\novbroker ALL=(root) NOPASSWD: /usr/local/bin/ovhost\n", { mode: 0o440 });
+        assert.strictEqual((await host.cli('access-gate')).code, 0);
+    }),
+
     test('it needs root, takes no service, and runs without an inventory', async () => {
         const host = createFakeHost({ root: false, user: 'ubuntu' });
         const lines = [];

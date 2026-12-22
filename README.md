@@ -368,8 +368,10 @@ Reporting a vulnerability: [SECURITY.md](SECURITY.md). Stage B's threat review (
   is forced to `/usr/local/bin/ovx-gate` with `restrict`, and the user may sudo `/usr/local/bin/ovhost` and nothing else.
   `sudo ovhost access-gate` checks that setup and changes nothing. Exit 0 means installed and restricted; it also lists
   the commands the gate lets through. Exit 2 means either nothing is installed (the broker still uses the owner's ssh
-  login) or the setup is loose: a key without the forced command, `pty` or forwarding turned back on, sudo beyond
-  ovhost, an admin group, or a gate others can write. Run it after the one-time install and before
+  login) or the setup is loose: a key without the forced command (or with a second one), `pty` or forwarding turned
+  back on, sudo beyond ovhost (by name, uid, any of the user's groups, or in a file `/etc/sudoers` includes), an admin
+  group, a gate others can write, or a gate line `ov access ssh-setup` does not write (another program or payload, an
+  extra condition, an open argument regex). Run it after the one-time install and before
   `ov access ssh-setup <target> --installed` switches the broker to its key.
 
 ## Development
