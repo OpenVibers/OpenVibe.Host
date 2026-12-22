@@ -162,7 +162,7 @@ runTests([
         assert.deepStrictEqual([rec.ok, rec.dir, rec.files.length, rec.files[0].postponed], [true, null, 1, true]);
         assert.match(rec.files[0].skipped, /may need 54\.0 GB and 25\.0 GB is free/);
         assert.match(r.out, /POSTPONED ov_trade/);
-        assert.match(host.read('/var/lib/prometheus/node-exporter/openvibe_backup.prom'), /^openvibe_backup_dumps_postponed 1$/m);
+        assert.match(host.read('/var/lib/prometheus/node-exporter/openvibe_backup.prom'), new RegExp(`^openvibe_backup_dump_waiting_since_timestamp_seconds\\{service="trade",database="ov_trade"\\} ${Math.floor(host.exec.now() / 1000)}$`, 'm'));
         assert.ok(![...host.files.keys()].some((k) => k.includes('/trade/')), 'no empty backup directory is left');
         // Still due on the next run, and taken when it fits (54 GB and the 15 GiB).
         host.statfsFree = 80 * GB;
@@ -171,7 +171,7 @@ runTests([
     }),
 
     test('the last dump says how much room the next one may need: twice as much, never more than the database', async () => {
-        for (const [bytes, free, dumped] of [[4 * GB, 25 * GB, true], [19 * GB, 50 * GB, false], [19 * GB, 55 * GB, true], [40 * GB, 69 * GB, false], [40 * GB, 71 * GB, true]]) {
+        for (const [bytes, free, dumped] of [[4 * GB, 26 * GB, true], [19 * GB, 50 * GB, false], [19 * GB, 56 * GB, true], [40 * GB, 69 * GB, false], [40 * GB, 72 * GB, true]]) {
             const host = pgHost();
             host.pgDatabaseBytes = 54 * GB;
             seedDump(host, 8 * DAY, { bytes });
@@ -179,7 +179,7 @@ runTests([
             const r = await host.cli('backup', 'trade');
             assert.strictEqual(r.code, 0, r.out);
             assert.strictEqual(host.dumps.length === 1, dumped, `${bytes / GB} GB last time, ${free / GB} GB free`);
-            if (dumped) assert.strictEqual(host.dumps[0].maxFileBytes, free - 15 * 1024 ** 3, 'and it may never take more than leaves 15 GiB');
+            if (dumped) assert.strictEqual(host.dumps[0].maxFileBytes, free - 16 * 1024 ** 3, 'and it may never take more than leaves 15 GiB and the watch\'s 1 GiB');
         }
     }),
 
@@ -207,7 +207,7 @@ runTests([
         const r = await host.cli('backup', 'trade');
         assert.strictEqual(r.code, 0, r.out);
         const [f] = lastRecord(host, 'trade').files;
-        assert.deepStrictEqual([f.postponed, f.cutAt], [true, 30 * GB - 15 * 1024 ** 3]);
+        assert.deepStrictEqual([f.postponed, f.cutAt], [true, 30 * GB - 16 * 1024 ** 3]);
         assert.ok(![...host.files.keys()].some((k) => /\/trade(-|\/)\d{8}.*trade\.dump$/.test(k)), 'the part that was written is gone');
         await host.cli('backup', 'trade');
         assert.strictEqual(host.dumps.length, 1, 'the next night does not write it all over again');
@@ -244,7 +244,7 @@ runTests([
             const took = host.dumps.slice(before).map((d) => d.database);
             assert.ok(!took.includes('ov_ledger'));
             assert.strictEqual(took.includes('ov_trade'), !again, 'only what is due');
-            assert.match(host.read('/var/lib/prometheus/node-exporter/openvibe_backup.prom'), /^openvibe_backup_dumps_postponed 1$/m, 'still waiting');
+            assert.match(host.read('/var/lib/prometheus/node-exporter/openvibe_backup.prom'), /^openvibe_backup_dump_waiting_since_timestamp_seconds\{service="trade",database="ov_ledger"\} \d+$/m, 'still waiting');
             await host.exec.sleep(3600_000);
         }
     }),
@@ -265,6 +265,130 @@ runTests([
         const { kept, removed } = await prune({ exec: host.exec, inv: host.inv, log: () => {} }, 'trade', { daily: 2, weekly: 1 });
         assert.ok(kept.includes('20260808-030000'), `the only usable dump: ${kept}`);
         assert.ok(removed.includes('20260801-030000') && removed.includes('20260901-030000'), `older ones still go: ${removed}`);
+    }),
+
+    test('others writing while a dump runs: the dump is ended once the free space falls toward 15 GiB, and waits', async () => {
+        const host = pgHost();
+        host.put('/var/lib/prometheus/node-exporter/.keep', '');
+        host.statfsFree = 60 * GB;                     // it fits when it starts, with 42 GB to spare
+        host.dumpBytes = () => 20 * GB;
+        host.whileDumping = (db) => { if (db === 'ov_trade') host.statfsFree = 15.5 * 1024 ** 3; };   // recordings take the rest meanwhile
+        const r = await host.cli('backup', '--all');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.ok(host.dumps.every((d) => d.watched), 'every dump runs under the watch');
+        const [f] = lastRecord(host, 'trade').files;
+        assert.deepStrictEqual([f.postponed, f.endedAt, f.cutAt, f.file], [true, 10 * GB, undefined, undefined]);
+        assert.match(f.skipped, /free disk space fell to 16\.6 GB while it ran/);
+        assert.ok(![...host.files.keys()].some((k) => /\/trade(-|\/)\d{8}.*trade\.dump$/.test(k)), 'the part that was written is gone');
+        assert.match(host.read(PROM), /^openvibe_backup_dump_waiting_since_timestamp_seconds\{service="trade",database="ov_trade"\} \d+$/m);
+        // A free space the watch cannot read ends it as well.
+        const again = pgHost();
+        again.whileDumping = () => { again.exec.statfs = async () => ({ free: undefined }); };
+        assert.strictEqual((await again.cli('backup', 'trade')).code, 0);
+        assert.match(lastRecord(again, 'trade').files[0].skipped, /could not be read while it ran/);
+    }),
+
+    test('the watch is real: a running command is ended with SIGTERM when it gives a reason, and the limit ends one with SIGXFSZ', async () => {
+        const fs = require('fs');
+        const file = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'ovhost-watch-')), 'out');
+        const { createSystemExecutor } = require('../lib/executor');
+        const exec = createSystemExecutor();
+        let checks = 0;
+        const r = await exec.run('tail', ['-f', '/dev/null'], { watch: { everyMs: 5, check: async () => (++checks >= 2 ? 'room is gone' : null) } });
+        assert.deepStrictEqual([r.code, r.signal, r.stopped, checks], [124, 'SIGTERM', 'room is gone', 2]);
+        const cut = await exec.run('dd', ['if=/dev/zero', `of=${file}`, 'bs=1000', 'count=300'], { maxFileBytes: 100000 });
+        assert.deepStrictEqual([cut.signal, fs.statSync(file).size], ['SIGXFSZ', 100000]);
+        assert.strictEqual((await exec.run('true', [], { watch: { everyMs: 60000, check: async () => 'never asked' } })).stopped, undefined, 'one that ends first is not stopped');
+    }),
+
+    test('a size or free space that is not a byte count is not room: the dump waits', async () => {
+        const cases = {
+            'NULL size': (host) => { host.psqlHandler = (d, sql) => (/pg_database_size/.test(sql) ? [{ bytes: '' }] : undefined); },
+            'negative size': (host) => { host.pgDatabaseBytes = -1; },
+            'fractional size': (host) => { host.pgDatabaseBytes = 0.5; },
+            'zero size': (host) => { host.pgDatabaseBytes = 0; },
+            'no free figure': (host) => { host.exec.statfs = async () => ({}); },
+            'negative free': (host) => { host.statfsFree = -1; },
+        };
+        for (const [name, breakIt] of Object.entries(cases)) {
+            const host = pgHost();
+            breakIt(host);
+            const r = await host.cli('backup', 'trade');
+            assert.strictEqual(r.code, 0, `${name}: ${r.out}`);
+            const [f] = lastRecord(host, 'trade').files;
+            assert.deepStrictEqual([host.dumps.length, f.postponed], [0, true], name);
+            assert.match(f.skipped, /cannot be read/, name);
+        }
+    }),
+
+    test('a dump ended at its limit is not started again under that limit, even when the database looks smaller', async () => {
+        const host = pgHost();
+        host.pgDatabaseBytes = 10 * GB;                // pg_dump's archive can come out larger than the database
+        seedDump(host, 8 * DAY, { bytes: 4 * GB });
+        host.statfsFree = 30 * GB;
+        host.dumpBytes = () => 20 * GB;
+        await host.cli('backup', 'trade');
+        const cut = lastRecord(host, 'trade').files[0].cutAt;
+        assert.strictEqual(cut, 30 * GB - 16 * 1024 ** 3);
+        const r = await host.cli('backup', 'trade');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.strictEqual(host.dumps.length, 1, 'the same room does not start it again');
+        assert.match(lastRecord(host, 'trade').files[0].skipped, new RegExp(`may need ${(Math.ceil(cut * 1.25) / 1e9).toFixed(1)} GB`));
+    }),
+
+    test('only the limit, or the watch, makes an ended dump a wait: a timeout or another signal is a failure, whatever the file size', async () => {
+        for (const [end, failed] of [
+            [(d, o) => ({ signal: 'SIGKILL', bytes: Math.floor(o.maxFileBytes) }), true],   // the 6 h timeout, at the limit by chance
+            [(d, o) => ({ signal: 'SIGTERM', bytes: Math.floor(o.maxFileBytes) + 1 }), true],
+            [() => ({ signal: 'SIGXFSZ', bytes: null }), false],                              // the limit, size unknown
+            [() => ({ signal: null, bytes: null, stderr: 'pg_dump: error: could not write to output file: File too large' }), false],
+        ]) {
+            const host = pgHost();
+            host.dumpEnd = end;
+            const r = await host.cli('backup', 'trade');
+            const [f] = lastRecord(host, 'trade').files;
+            assert.deepStrictEqual([r.code !== 0, !!f.error, !!f.postponed], [failed, failed, !failed], `${end.toString()}: ${r.out}`);
+            if (!failed) assert.strictEqual(f.cutAt, host.dumps[0].maxFileBytes && Math.floor(host.dumps[0].maxFileBytes));
+            if (failed) assert.match(f.error, /ended by SIG(KILL|TERM)/);
+        }
+    }),
+
+    test('pruning keeps the newest dump of each database that is really on disk, not one whose file is gone or changed', async () => {
+        const { prune } = require('../lib/commands/backup');
+        const host = pgHost(), base = '/var/backups/openvibe/trade', lines = [];
+        const add = (stamp, file, { put = true, size = 1 } = {}) => {
+            if (put) host.put(`${base}/${stamp}/${file}`, 'x'.repeat(size));
+            else host.put(`${base}/${stamp}/objects.tar.gz`, 'x');
+            lines.push(JSON.stringify({ service: 'trade', at: '2026-09-01T00:00:00Z', ok: true, dir: `${base}/${stamp}`, files: [{ name: 'x', file, bytes: 1 }] }));
+        };
+        add('20260801-030000', 'trade.dump');                       // the last one that is really there
+        add('20260808-030000', 'trade.dump', { put: false });       // its directory is there, its dump is not
+        add('20260815-030000', 'trade.dump', { size: 3 });          // a different file from the one recorded
+        for (const d of ['01', '02', '03', '04', '05']) add(`202609${d}-030000`, 'objects.tar.gz');
+        host.put(`${STATE}/backups/trade.jsonl`, `${lines.join('\n')}\n`);
+        const { kept } = await prune({ exec: host.exec, inv: host.inv, log: () => {} }, 'trade', { daily: 2, weekly: 1 });
+        assert.ok(kept.includes('20260801-030000'), `the only dump on disk: ${kept}`);
+    }),
+
+    test('each waiting database reports its own wait, from its first postponement since its last good dump', async () => {
+        const host = pgHost();
+        host.pgDatabases.add('ov_ledger');
+        host.inv.services.trade.databases.push({ ...host.inv.services.trade.databases[0], name: 'ledger', database: 'ov_ledger' });
+        const doc = JSON.parse(host.read('/etc/openvibe/host.json'));
+        doc.services.trade.databases.push({ name: 'ledger', engine: 'postgresql', database: 'ov_ledger' });
+        host.put('/etc/openvibe/host.json', JSON.stringify(doc), { mode: 0o640, owner: 'root' });
+        host.put('/var/lib/prometheus/node-exporter/.keep', '');
+        host.psqlHandler = (database, sql) => (/pg_database_size\('ov_ledger'\)/.test(sql) ? [{ bytes: String(54 * GB) }] : undefined);
+        host.statfsFree = 25 * GB;
+        const t0 = host.exec.now();
+        await host.cli('backup', '--all');                          // ledger waits from t0; trade is dumped
+        await host.exec.sleep(8 * DAY);
+        host.pgBackups = [{ type: 'diff', timestamp: { stop: Math.floor(host.exec.now() / 1000) - 3600 } }];
+        host.statfsFree = 10 * GB;
+        await host.cli('backup', '--all');                          // trade is due again and waits from t0 + 8 days
+        const since = (db) => Number(new RegExp(`^openvibe_backup_dump_waiting_since_timestamp_seconds\\{service="trade",database="${db}"\\} (\\d+)$`, 'm').exec(host.read(PROM))?.[1]);
+        assert.deepStrictEqual([since('ov_ledger'), since('ov_trade')], [Math.floor(t0 / 1000), Math.floor((t0 + 8 * DAY) / 1000)]);
+        assert.ok(!/openvibe_backup_dumps_postponed/.test(host.read(PROM)), 'no count of all the waiting ones');
     }),
 
     test('staging ownership: postgres owns the directory while pg_dump runs; all dumps use postgres', async () => {

@@ -70,6 +70,23 @@ function pgOffsiteHost({ dumpContent = null } = {}) {
     return host;
 }
 
+/** A run in the mock bucket with a manifest signed by the test key that lists `names` (<service>/<file>.ovbk), and the
+ *  objects `extra` that it does not list; `alter` changes the manifest after it was signed. */
+function signedRun(host, run, names, { extra = [], alter = false } = {}) {
+    const base = `openvibe-backups/fake-host/${run}/`;
+    const key = Buffer.from(KEY_HEX, 'hex');
+    const m = { format: 'openvibe-backup-manifest/1', encryption: 'OVBKAES1', host: 'fake-host', run, keyId: bcrypto.keyId(key), services: {}, failures: [] };
+    for (const n of names) {
+        const [svc, obj] = n.split('/');
+        (m.services[svc] = m.services[svc] || { files: [] }).files.push({ service: svc, file: obj.replace(/\.ovbk$/, ''), object: `${base}${n}`, plainSha256: 'a'.repeat(64), cipherSha256: 'b'.repeat(64) });
+    }
+    for (const n of extra) m.failures.push({ service: n.split('/')[0], file: n.split('/')[1].replace(/\.ovbk$/, ''), error: 'upload failed' });
+    m.hmac = bcrypto.hmacManifest(key, JSON.stringify((({ hmac, ...rest }) => rest)(m)));
+    if (alter) m.createdAt = 'later';
+    for (const n of [...names, ...extra]) host.s3.objects.set(`${base}${n}`, Buffer.from('x'));
+    host.s3.objects.set(`${base}manifest.json`, Buffer.from(JSON.stringify(m)));
+}
+
 function noSecrets(text, what) {
     for (const s of [S3_SECRET, SECRET, KEY_HEX]) assert.ok(!String(text).includes(s), `${what} leaked a secret value`);
 }
@@ -373,7 +390,7 @@ runTests([
     test('off-host retention: the newest copy of each database stays, however old, while newer runs hold only objects', async () => {
         const host = backupHost();
         const run = (d) => require('../lib/commands/backup').stamp(Date.parse('2026-09-22T12:00:00Z') - d * DAY);
-        const put = (d, ...names) => { for (const n of [...names, 'manifest.json']) host.s3.objects.set(`openvibe-backups/fake-host/${run(d)}/${n}`, Buffer.from('{}')); };
+        const put = (d, ...names) => signedRun(host, run(d), names);
         put(60, 'live/live.dump.ovbk', 'media/media.dump.ovbk', 'openre/openre.dump.ovbk');
         put(50, 'live/live.dump.ovbk', 'media/media.dump.ovbk');
         for (let d = 31; d < 41; d++) put(d, 'media/objects.tar.gz.ovbk');
@@ -386,6 +403,21 @@ runTests([
         assert.ok(left.has(run(50)), 'the newest copy of live and media');
         assert.ok(left.has(run(60)), 'the only complete copy of openre');
         assert.ok(!left.has(run(40)) && !left.has(run(45)), 'what holds no newest copy still goes');
+    }),
+
+    test('off-host retention: a newer object no authentic manifest lists is not a copy; the older restorable one stays', async () => {
+        const host = backupHost();
+        const run = (d) => require('../lib/commands/backup').stamp(Date.parse('2026-09-22T12:00:00Z') - d * DAY);
+        signedRun(host, run(60), ['live/live.dump.ovbk']);                                   // the last one restore-download can use
+        signedRun(host, run(55), ['live/live.dump.ovbk'], { alter: true });                  // its manifest was altered
+        signedRun(host, run(50), [], { extra: ['live/live.dump.ovbk'] });                    // the upload failed: the manifest does not list it
+        for (let d = 31; d < 41; d++) signedRun(host, run(d), ['media/objects.tar.gz.ovbk']);
+        host.statfsFree = 10e9;                                                              // every dump waits: this run uploads none
+        const r = await host.cli('backup', '--all', '--offsite', '--json');
+        assert.strictEqual(r.code, 0, r.out);
+        const left = new Set([...host.s3.objects.keys()].map((k) => k.split('/')[2]));
+        assert.ok(left.has(run(60)), 'the newest restorable copy of live');
+        assert.ok(!left.has(run(55)) && !left.has(run(50)), 'copies nothing can restore are not kept for it');
     }),
 
     test('offsite list and check; paginated listings', async () => {

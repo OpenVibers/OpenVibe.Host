@@ -56,6 +56,8 @@ function createFakeHost({ root = true, user = 'root', hostname = 'fake-host', st
         statfsFree: 100 * 1024 ** 3,
         pgDatabaseBytes: 50e6, // what pg_database_size answers for every database
         dumpBytes: null, // (database) -> what its dump would take: over the caller's maxFileBytes it is cut off there
+        dumpEnd: null, // (database, opts) -> undefined | { signal, bytes, stderr }: pg_dump ends that way, `bytes` written
+        whileDumping: null, // (database) -> called while pg_dump runs, before its watch is checked (others write meanwhile)
         cutSizes: new Map(), // path -> the size of a file that was cut off
         statfsSize: 500 * 1024 ** 3,
         reads: [],
@@ -624,12 +626,24 @@ function createFakeHost({ root = true, user = 'root', hostname = 'fake-host', st
                 if (!host.pgDatabases.has(database)) return { code: 1, stdout: '', stderr: `pg_dump: error: connection to server failed: FATAL:  database "${database}" does not exist` };
                 const parent = files.get(path.dirname(path.resolve(dest)));
                 if ((opts.as || 'root') !== 'root' && parent && parent.owner !== (opts.as || 'root')) return { code: 1, stdout: '', stderr: `pg_dump: error: could not open output file "${dest}": Permission denied` };
-                host.dumps.push({ database, dest, as: opts.as || null, maxFileBytes: opts.maxFileBytes || null });
-                // RLIMIT_FSIZE: the file is written up to the limit, then the command is killed.
-                if (host.dumpBytes && opts.maxFileBytes && host.dumpBytes(database) > opts.maxFileBytes) {
+                host.dumps.push({ database, dest, as: opts.as || null, maxFileBytes: opts.maxFileBytes || null, watched: !!opts.watch });
+                const partial = (bytes) => {
                     put(dest, 'cut off', { owner: opts.as || 'root', mode: 0o600 });
-                    host.cutSizes.set(path.resolve(dest), Math.floor(opts.maxFileBytes));
-                    return { code: null, stdout: '', stderr: '' };
+                    if (bytes != null) host.cutSizes.set(path.resolve(dest), bytes);
+                };
+                const end = host.dumpEnd ? host.dumpEnd(database, opts) : undefined;
+                if (end) { partial(end.bytes); return { code: 124, signal: end.signal || null, stdout: '', stderr: end.stderr || '' }; }
+                // The watch is checked once while it runs (the real executor: every everyMs); a reason ends it with SIGTERM.
+                if (opts.watch) {
+                    if (host.whileDumping) host.whileDumping(database);
+                    let why = null;
+                    try { why = await opts.watch.check(); } catch (err) { why = `the watch failed: ${err.message}`; }
+                    if (why) { partial(host.dumpBytes ? Math.floor(host.dumpBytes(database) / 2) : 1); return { code: 124, signal: 'SIGTERM', stdout: '', stderr: '', stopped: String(why) }; }
+                }
+                // RLIMIT_FSIZE: the file is written up to the limit, then the kernel ends the command (SIGXFSZ).
+                if (host.dumpBytes && opts.maxFileBytes && host.dumpBytes(database) > opts.maxFileBytes) {
+                    partial(Math.floor(opts.maxFileBytes));
+                    return { code: 124, signal: 'SIGXFSZ', stdout: '', stderr: '' };
                 }
                 put(dest, host.dumpContent ? host.dumpContent(database) : `pg_dump -Fc of ${database}`, { owner: opts.as || 'root', mode: 0o600 });
                 return { code: 0, stdout: '', stderr: '' };
