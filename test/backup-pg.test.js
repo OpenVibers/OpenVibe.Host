@@ -288,6 +288,22 @@ runTests([
         assert.match(lastRecord(again, 'trade').files[0].skipped, /could not be read while it ran/);
     }),
 
+    test('a free-space read that never answers: the dump waits, and the other services go on', async () => {
+        const host = pgHost();
+        host.exec.statfs = () => new Promise(() => {});
+        host.exec.statfsSilentMs = 20;
+        const r = await host.cli('backup', '--all');
+        assert.strictEqual(host.dumps.length, 0, 'no dump was started');
+        const at = '/var/lib/openvibe-host/backup-runs/20260922-120000.json';
+        assert.ok(host.read(at), r.out);
+        const summary = JSON.parse(host.read(at));
+        const usual = pgHost();
+        await usual.cli('backup', '--all');
+        const files = summary.services.flatMap((s) => s.files || []);
+        assert.ok(files.length && files.every((f) => f.postponed && /cannot be read/.test(f.skipped)), JSON.stringify(files));
+        assert.deepStrictEqual(summary.services.map((s) => s.service), JSON.parse(usual.read(at)).services.map((s) => s.service), 'every service had its turn');
+    }),
+
     test('the watch is real: a running command is ended with SIGTERM when it gives a reason, and the limit ends one with SIGXFSZ', async () => {
         const fs = require('fs');
         const file = path.join(fs.mkdtempSync(path.join(require('os').tmpdir(), 'ovhost-watch-')), 'out');
