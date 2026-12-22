@@ -216,8 +216,8 @@ runTests([
         // An optional check without a time proves nothing either way and does not hold a passing service back.
         assert.strictEqual(readyState(ok({ status: 'ready', checked_at: ago(1), checks: { db: check(ago(1)), feed: { status: 'ok', required: false } } }), { nowMs: NOW }).state, 'ready');
 
-        // Plain legacy 2xx answers stay ready, as before.
-        for (const body of ['', 'OK', '{}', '{"ok":true}', '{"status":"ready"}', '{"ready":true}', '{"status":"ready","realtime_connections":3}']) {
+        // Plain 2xx answers and legacy liveness stay ready, as before (a bare readiness claim does not: round 4).
+        for (const body of ['', 'OK', '{}', '{"ok":true}', '{"status":"ok"}']) {
             assert.strictEqual(readyState({ ok: true, status: 200, body }, { nowMs: NOW }).state, 'ready', body);
         }
     }),
@@ -232,7 +232,7 @@ runTests([
         assert.strictEqual(text.code, 0, text.out);
         assert.match(text.out, /^live +[0-9a-f]{12} NOT READY \(200: db\) /m);
         assert.match(text.out, /^events +[0-9a-f]{12} UNVERIFIED\(checked_at\) /m);
-        assert.match(text.out, /^media +[0-9a-f]{12} ready /m, 'a plain 2xx stays ready');
+        assert.match(text.out, /^media +[0-9a-f]{12} ready /m, 'a full answer of its own stays ready');
 
         const rows = JSON.parse((await host.cli('status', 'live', 'events', 'media', '--json')).out);
         const by = Object.fromEntries(rows.map((row) => [row.service, row.ready]));
@@ -309,7 +309,7 @@ runTests([
         assert.deepStrictEqual(st({ checks: { feed: check(ago(STALE_SECONDS + 5), false) } }), ['degraded', [], [], []]);
         assert.strictEqual(readyLabel(readyState(ok({ ...base, checks: { feed: { status: 'ok', required: false } } }), { nowMs: NOW })), 'degraded(unverified)');
         // Ordinary legacy 2xx answers stay ready.
-        for (const body of ['', 'OK', '{}', '{"ok":true}', '{"ready":true}', '{"status":"ready"}', '{"status":"ok","service":"live","version":"1.0.0"}', '{"status":"ok","service":"openvibe-live"}']) {
+        for (const body of ['', 'OK', '{}', '{"ok":true}', '{"status":"ok","service":"live","version":"1.0.0"}', '{"status":"ok","service":"openvibe-live"}']) {
             assert.strictEqual(readyState({ ok: true, status: 200, body }, { nowMs: NOW }).state, 'ready', body);
         }
     }),
@@ -328,5 +328,113 @@ runTests([
         const by = Object.fromEntries(rows.map((row) => [row.service, row.ready]));
         assert.deepStrictEqual([by.live.ok, by.live.state, by.live.unverified], [false, 'unverified', ['failed']]);
         assert.strictEqual(by.events.state, 'degraded');
+    }),
+
+    test('round 4 point 1: a bare or mistyped positive readiness claim needs identity, checks and time; legacy liveness and plain 2xx stay ready', () => {
+        const r = (body) => readyState({ ok: true, status: 200, body: typeof body === 'string' ? body : JSON.stringify(body) }, { nowMs: NOW });
+        const st = (body) => { const x = r(body); return [x.state, x.unverified]; };
+        // A claim that names no service cannot be bound to the one asked, whatever else it says.
+        const bare = [
+            { ready: true }, { status: 'ready' }, { status: 'ready', realtime_connections: 3 }, { ready: true, status: 'ready', mode: 'drill' },
+            { ready: 'true' }, { ready: 1 }, { status: 'Ready' }, { status: 'READY' }, { status: 'OK' }, { status: 'healthy' }, { status: 'up' },
+            { status: true }, { status: 'ok', ready: true }, { Ready: true }, { STATUS: 'ready' }, { Status: 'ok', Service: 'live' },
+            { checkedAt: ago(1), Checks: { db: check(ago(1)) } }, { 'checked-at': ago(1) },
+        ];
+        for (const body of bare) assert.deepStrictEqual(st(body), ['unverified', ['service']], JSON.stringify(body));
+        assert.strictEqual(readyLabel(r({ ready: true })), 'UNVERIFIED(service)');
+        // Its own id is not enough: the checks and the time are required too.
+        assert.deepStrictEqual(st({ service: 'live', ready: true }), ['unverified', ['checked_at', 'checks']]);
+        assert.deepStrictEqual(st({ service: 'live', status: 'ready' }), ['unverified', ['checked_at', 'checks']]);
+        assert.deepStrictEqual(st({ service: 'live', status: 'Ready' }), ['unverified', ['checked_at', 'status', 'checks']]);
+        assert.deepStrictEqual(st({ service: 'live', ready: true, status: 'ready', checked_at: ago(1) }), ['unverified', ['checks']]);
+        assert.deepStrictEqual(st({ service: 'live', ready: true, status: 'ready', checks: { db: check(ago(1)) } }), ['unverified', ['checked_at']]);
+        assert.deepStrictEqual(st({ service: 'live', ready: true, status: 'ready', checkedAt: ago(1), checks: { db: check(ago(1)) } }), ['unverified', ['checked_at']]);
+        assert.strictEqual(readyLabel(r({ service: 'live', status: 'ready' })), 'UNVERIFIED(checked_at,checks)');
+        // A claim under a legacy-looking name is another service's answer, not legacy liveness.
+        assert.deepStrictEqual([r({ status: 'Ready', service: 'openvibe-live' }).state, r({ ready: true, service: 'openvibe-live', status: 'ok' }).state], ['wrong_service', 'wrong_service']);
+        // The complete answer is ready; a body that says it is not ready is still not ready.
+        assert.strictEqual(r({ ready: true, service: 'live', status: 'ready', checked_at: ago(1), checks: { db: check(ago(1)) } }).state, 'ready');
+        for (const body of ['{"ready":false}', '{"status":"not_ready"}', '{"ready":false,"status":"Ready"}']) assert.strictEqual(r(body).state, 'not_ready', body);
+        // Plain 2xx answers and legacy liveness (Computer's /api/health shape, under this service's names) stay ready.
+        const plain = ['', 'OK', 'ready', '{}', '{"ok":true}', '{"status":"ok"}', '{"status":"ok","version":"1.0.0"}', '{"service":"live"}',
+            '{"status":"ok","service":"live","version":"1.0.0"}', '{"status":"ok","service":"openvibe-live","version":"1.0.0","release":"dev"}'];
+        for (const body of plain) assert.deepStrictEqual(st(body), ['ready', []], body);
+    }),
+
+    test('round 4 point 1: ovhost status shows a bare readiness claim as UNVERIFIED with ok:false, and legacy liveness as ready', async () => {
+        const host = scenario();
+        // Live answers the old bare body; Events names itself but gives no checks or time; Tools answers Computer's legacy shape.
+        host.http.set('http://127.0.0.1:3000/api/ready', () => ({ status: 200, body: { status: 'ready', realtime_connections: 0 } }));
+        host.http.set('http://127.0.0.1:4300/api/ready', () => ({ status: 200, body: { ready: true, service: 'events' } }));
+        host.http.set('http://127.0.0.1:4001/api/health', () => ({ status: 200, body: { status: 'ok', service: 'openvibe-tools', version: '1.4.0' } }));
+        const text = await host.cli('status');
+        assert.strictEqual(text.code, 0, text.out);
+        assert.match(text.out, /^live +[0-9a-f]{12} UNVERIFIED\(service\) /m);
+        assert.match(text.out, /^events +[0-9a-f]{12} UNVERIFIED\(checked_at,checks\) /m);
+        assert.match(text.out, /^tools +[0-9a-f]{12} ready /m);
+        assert.match(text.out, /^media +[0-9a-f]{12} ready /m);
+        const rows = JSON.parse((await host.cli('status', 'live', 'events', 'tools', 'media', '--json')).out);
+        const by = Object.fromEntries(rows.map((row) => [row.service, row.ready]));
+        assert.deepStrictEqual([by.live.ok, by.live.state, by.live.unverified], [false, 'unverified', ['service']]);
+        assert.deepStrictEqual([by.events.ok, by.events.state, by.events.unverified], [false, 'unverified', ['checked_at', 'checks']]);
+        assert.deepStrictEqual([by.tools.ok, by.tools.state], [true, 'ready']);
+        assert.deepStrictEqual([by.media.ok, by.media.state], [true, 'ready']);
+        assert.deepStrictEqual(host.restarts(), [], 'status never restarts anything');
+    }),
+
+    test('round 4 point 2: a time that is no real calendar date is no time, for the answer, required and optional checks', () => {
+        const now = Date.parse('2026-03-03T12:00:00.000Z');
+        const good = '2026-03-03T11:59:59Z';
+        const feb31 = '2026-02-31T11:59:59Z';
+        assert.strictEqual(Date.parse(feb31), now - 1000, 'Date.parse rolls 31 February into a fresh time');
+        const st = (body, nowMs = now) => { const x = readyState(ok(body), { nowMs }); return [x.state, x.checkedAt, x.unverified]; };
+        const base = { ready: true, status: 'ready', checked_at: good, failed: [], degraded: [], skipped: [], checks: { db: check(good) } };
+        assert.deepStrictEqual(st(base), ['ready', '2026-03-03T11:59:59.000Z', []], 'the valid answer itself is ready');
+        // The answer's own time, a required check's time, and the only passing optional check's time.
+        assert.deepStrictEqual(st({ ...base, checked_at: feb31 }), ['unverified', null, ['checked_at']]);
+        assert.deepStrictEqual(st({ ...base, checks: { db: check(feb31) } }), ['unverified', '2026-03-03T11:59:59.000Z', ['db']]);
+        assert.deepStrictEqual(st({ ...base, checks: { feed: check(feb31, false) } }), ['degraded', '2026-03-03T11:59:59.000Z', []]);
+        assert.deepStrictEqual(st({ ...base, checks: { feed: check(good, false) } }), ['ready', '2026-03-03T11:59:59.000Z', []], 'the same optional check with a real time passes');
+        // Every impossible part, each of which Date.parse would otherwise read as a time near `at`.
+        const impossible = [
+            ['2026-04-31T11:59:59Z', '2026-05-01T12:00:00Z'],
+            ['2026-06-31T11:59:59.000Z', '2026-07-01T12:00:00Z'],
+            ['2025-02-29T11:59:59Z', '2025-03-01T12:00:00Z'],
+            ['2100-02-29T11:59:59Z', '2100-03-01T12:00:00Z'],
+            ['2026-03-02T24:00:00Z', '2026-03-03T00:00:01Z'],
+            ['2026-03-03T11:59:59+24:00', '2026-03-02T12:00:00Z'],
+            ['2026-13-01T00:00:00Z', '2027-01-01T00:00:01Z'],
+            ['2026-03-00T12:00:00Z', '2026-02-28T12:00:01Z'],
+        ];
+        for (const [t, at] of impossible) {
+            const nowMs = Date.parse(at);
+            assert.deepStrictEqual(st({ ...base, checked_at: t }, nowMs), ['unverified', null, ['checked_at']], t);
+            assert.deepStrictEqual(st({ ...base, checked_at: at, checks: { db: check(t) } }, nowMs)[2], ['db'], t);
+            assert.strictEqual(st({ ...base, checked_at: at, checks: { feed: check(t, false) } }, nowMs)[0], 'degraded', t);
+        }
+        // Real dates stay real: leap days, month ends, the last second of a day, offsets.
+        for (const [t, at] of [['2024-02-29T11:59:59Z', '2024-02-29T12:00:00Z'], ['2000-02-29T23:59:59.999Z', '2000-03-01T00:00:00Z'], ['2026-04-30T23:59:59Z', '2026-05-01T00:00:00Z'], ['2026-03-03T13:59:59+02:00', '2026-03-03T12:00:00Z'], ['2026-03-03T06:29:59-05:30', '2026-03-03T12:00:00Z']]) {
+            assert.deepStrictEqual(st({ ...base, checked_at: t, checks: { db: check(t) } }, Date.parse(at)), ['ready', new Date(Date.parse(t)).toISOString(), []], t);
+        }
+    }),
+
+    test('round 4 point 2: ovhost status never shows an impossible date as fresh evidence', async () => {
+        const host = scenario();
+        host.advance(Date.parse('2026-03-03T12:00:00.000Z') - host.exec.now());
+        const good = '2026-03-03T11:59:59Z';
+        const feb31 = '2026-02-31T11:59:59Z';
+        const body = (service, over) => ({ ready: true, service, status: 'ready', checked_at: good, failed: [], degraded: [], skipped: [], checks: { db: check(good) }, ...over });
+        host.http.set('http://127.0.0.1:3000/api/ready', () => ({ status: 200, body: body('live', { checked_at: feb31 }) }));
+        host.http.set('http://127.0.0.1:4300/api/ready', () => ({ status: 200, body: body('events', { checks: { feed: check(feb31, false) } }) }));
+        const text = await host.cli('status');
+        assert.strictEqual(text.code, 0, text.out);
+        assert.match(text.out, /^live +[0-9a-f]{12} UNVERIFIED\(checked_at\) /m);
+        assert.match(text.out, /^events +[0-9a-f]{12} degraded\(unverified\) /m);
+        assert.match(text.out, /^media +[0-9a-f]{12} ready /m);
+        assert.doesNotMatch(text.out, /2026-03-03T11:59:59/, 'the rolled-over time is never shown');
+        const rows = JSON.parse((await host.cli('status', 'live', 'events', '--json')).out);
+        const by = Object.fromEntries(rows.map((row) => [row.service, row.ready]));
+        assert.deepStrictEqual([by.live.ok, by.live.state, by.live.checkedAt, by.live.unverified], [false, 'unverified', null, ['checked_at']]);
+        assert.deepStrictEqual([by.events.state, by.events.checkedAt], ['degraded', '2026-03-03T11:59:59.000Z']);
     }),
 ]);
