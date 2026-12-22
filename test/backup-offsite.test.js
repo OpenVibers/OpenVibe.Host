@@ -370,6 +370,24 @@ runTests([
         assert.strictEqual(summary.offsite.pruned.length, 5);
     }),
 
+    test('off-host retention: the newest copy of each database stays, however old, while newer runs hold only objects', async () => {
+        const host = backupHost();
+        const run = (d) => require('../lib/commands/backup').stamp(Date.parse('2026-09-22T12:00:00Z') - d * DAY);
+        const put = (d, ...names) => { for (const n of [...names, 'manifest.json']) host.s3.objects.set(`openvibe-backups/fake-host/${run(d)}/${n}`, Buffer.from('{}')); };
+        put(60, 'live/live.dump.ovbk', 'media/media.dump.ovbk', 'openre/openre.dump.ovbk');
+        put(50, 'live/live.dump.ovbk', 'media/media.dump.ovbk');
+        for (let d = 31; d < 41; d++) put(d, 'media/objects.tar.gz.ovbk');
+        host.s3.objects.set(`openvibe-backups/fake-host/${run(45)}/openre/openre.dump.ovbk`, Buffer.from('x'));   // no manifest: that run never finished
+        // Every dump is postponed: this run uploads none.
+        host.statfsFree = 10e9;
+        const r = await host.cli('backup', '--all', '--offsite', '--json');
+        assert.strictEqual(r.code, 0, r.out);
+        const left = new Set([...host.s3.objects.keys()].map((k) => k.split('/')[2]));
+        assert.ok(left.has(run(50)), 'the newest copy of live and media');
+        assert.ok(left.has(run(60)), 'the only complete copy of openre');
+        assert.ok(!left.has(run(40)) && !left.has(run(45)), 'what holds no newest copy still goes');
+    }),
+
     test('offsite list and check; paginated listings', async () => {
         const host = backupHost();
         host.s3 = mockS3({ pageSize: 2 });

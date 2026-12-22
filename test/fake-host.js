@@ -54,6 +54,9 @@ function createFakeHost({ root = true, user = 'root', hostname = 'fake-host', st
         createdDatabases: [], // { name, owner, as }
         droppedDatabases: [], // { name, as }
         statfsFree: 100 * 1024 ** 3,
+        pgDatabaseBytes: 50e6, // what pg_database_size answers for every database
+        dumpBytes: null, // (database) -> what its dump would take: over the caller's maxFileBytes it is cut off there
+        cutSizes: new Map(), // path -> the size of a file that was cut off
         statfsSize: 500 * 1024 ** 3,
         reads: [],
         onTar: null, // (args, opts, real) -> undefined | { code, stdout, stderr } ; override a tar result
@@ -621,7 +624,13 @@ function createFakeHost({ root = true, user = 'root', hostname = 'fake-host', st
                 if (!host.pgDatabases.has(database)) return { code: 1, stdout: '', stderr: `pg_dump: error: connection to server failed: FATAL:  database "${database}" does not exist` };
                 const parent = files.get(path.dirname(path.resolve(dest)));
                 if ((opts.as || 'root') !== 'root' && parent && parent.owner !== (opts.as || 'root')) return { code: 1, stdout: '', stderr: `pg_dump: error: could not open output file "${dest}": Permission denied` };
-                host.dumps.push({ database, dest, as: opts.as || null });
+                host.dumps.push({ database, dest, as: opts.as || null, maxFileBytes: opts.maxFileBytes || null });
+                // RLIMIT_FSIZE: the file is written up to the limit, then the command is killed.
+                if (host.dumpBytes && opts.maxFileBytes && host.dumpBytes(database) > opts.maxFileBytes) {
+                    put(dest, 'cut off', { owner: opts.as || 'root', mode: 0o600 });
+                    host.cutSizes.set(path.resolve(dest), Math.floor(opts.maxFileBytes));
+                    return { code: null, stdout: '', stderr: '' };
+                }
                 put(dest, host.dumpContent ? host.dumpContent(database) : `pg_dump -Fc of ${database}`, { owner: opts.as || 'root', mode: 0o600 });
                 return { code: 0, stdout: '', stderr: '' };
             }
@@ -705,7 +714,7 @@ function createFakeHost({ root = true, user = 'root', hostname = 'fake-host', st
             const l = files.get(lpath(p));
             const e = get(p);
             if (!e) return null;
-            const size = e.type === 'file' ? Buffer.byteLength(Buffer.isBuffer(e.content) ? e.content : String(e.content)) : 4096;
+            const size = e.type === 'file' && host.cutSizes.has(path.resolve(p)) && String(e.content) === 'cut off' ? host.cutSizes.get(path.resolve(p)) : e.type === 'file' ? Buffer.byteLength(Buffer.isBuffer(e.content) ? e.content : String(e.content)) : 4096;
             return { mode: e.mode, uid: e.owner === 'root' ? 0 : 1000, gid: 0, owner: e.owner, isFile: e.type === 'file', isDir: e.type === 'dir', isSymlink: !!l && l.type === 'symlink', size, nlink: e.nlink || 1, mtime: e.mtime || 0 };
         },
         async readdir(p) {
@@ -745,6 +754,7 @@ function createFakeHost({ root = true, user = 'root', hostname = 'fake-host', st
             if (host.psqlHandler) { const r = host.psqlHandler(database, sql, as); if (r !== undefined) return r; }
             const left = /FROM (pg_database|pg_roles) WHERE left\((?:datname|rolname), length\('([^']*)'\)\)/.exec(sql);
             if (left) return [...(left[1] === 'pg_database' ? host.pgDatabases : host.pgRoles.keys())].filter((n) => n.startsWith(left[2])).map((name) => ({ name }));
+            if (/pg_database_size/.test(sql)) return [{ bytes: String(host.pgDatabaseBytes) }];
             const named = /datname = '([^']*)'/.exec(sql);
             if (/pg_database/i.test(sql) && named) return host.pgDatabases.has(named[1]) ? [{ present: '1' }] : [];
             if (/pg_stat_archiver/i.test(sql)) return [{ n: String(host.pgArchiver.failed_count) }];
