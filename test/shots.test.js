@@ -195,7 +195,7 @@ runTests([
             { id: 'med_b', mime_type: 'image/png', metadata: meta('/b') },
             { id: 'med_big', mime_type: 'image/png', metadata: meta('/big') },
             { id: 'med_orphan', mime_type: 'image/png', metadata: meta('/orphan') },
-            { id: 'med_orphan_webp', mime_type: 'image/webp', metadata: { ...meta('/orphan'), format: 'webp' } },
+            { id: 'med_orphan_webp', mime_type: 'image/webp', lifecycle_status: 'ready', size_bytes: 30, metadata: { ...meta('/orphan'), format: 'webp', source_object_id: 'med_orphan' } },
         ];
         const waits = [];
         let uploadCalls = 0;
@@ -221,5 +221,94 @@ runTests([
         assert.ok(media.uploads.every((u) => u.metadata.source_object_id && u.metadata.source_hash), 'each WebP names the PNG it replaces');
         assert.deepStrictEqual(media.removed, ['med_a', 'med_b', 'med_orphan'], 'only replaced or orphaned PNGs are removed');
         assert.deepStrictEqual([r.before, r.after, r.freed], [200, 60, 140], 'bytes freed count only completed replacements');
+    }),
+
+    test('an unfinished WebP upload (uploading, failed, or no bytes) never lets the backfill delete its PNG', async () => {
+        const { reencode } = require('../lib/shots-reencode');
+        const png = Buffer.alloc(100, 1);
+        const webp = Buffer.concat([Buffer.from('RIFF0000WEBP'), Buffer.alloc(18, 2)]);
+        const meta = (path) => ({ service: 'live', path, viewport: 'phone', release: 'r1', captured_at: '2026-11-01T10:00:00.000Z', format: 'png' });
+        // What an interrupted or twice-refused upload leaves: the create step stored the WebP metadata, the bytes never landed.
+        const leftover = (id, source, extra) => ({ id, mime_type: null, size_bytes: 0, ...extra, metadata: { ...meta(source.path), format: 'webp', quality: 80, source_object_id: source.id } });
+        const objects = [
+            { id: 'med_up', mime_type: 'image/png', size_bytes: 100, metadata: meta('/up') },
+            { id: 'med_fail', mime_type: 'image/png', size_bytes: 100, metadata: meta('/fail') },
+            { id: 'med_empty', mime_type: 'image/png', size_bytes: 100, metadata: meta('/empty') },
+            leftover('med_up_webp', { id: 'med_up', path: '/up' }, { lifecycle_status: 'uploading' }),
+            leftover('med_fail_webp', { id: 'med_fail', path: '/fail' }, { lifecycle_status: 'failed' }),
+            leftover('med_empty_webp', { id: 'med_empty', path: '/empty' }, { lifecycle_status: 'ready', mime_type: 'image/webp', size_bytes: 0 }),
+        ];
+        const media = {
+            removed: [], uploads: 0,
+            async listAll() { return objects.slice(); },
+            async download() { return png; },
+            async uploadPng() { this.uploads++; throw new Error('Media answered 429: too many uploads'); },
+            async remove(id) { this.removed.push(id); },
+        };
+        const dry = await reencode({ media, dryRun: true, encode: async () => webp });
+        assert.strictEqual(dry.reused, 0, 'no unfinished upload counts as a stored WebP');
+        const r = await reencode({ media, dryRun: false, encode: async () => webp, wait: async () => {} });
+        assert.deepStrictEqual([r.reused, r.converted, r.failed], [0, 0, 3], JSON.stringify(r));
+        assert.strictEqual(media.uploads, 6, 'each PNG is re-encoded again (one try and one retry), not taken as done');
+        assert.deepStrictEqual(media.removed, [], 'every PNG stays');
+    }),
+
+    test('a stored WebP stands only for the PNG its source_object_id names, never for another PNG of the same capture', async () => {
+        const { reencode, storedSourceOf } = require('../lib/shots-reencode');
+        const png = Buffer.alloc(100, 1);
+        const webp = Buffer.concat([Buffer.from('RIFF0000WEBP'), Buffer.alloc(18, 2)]);
+        const meta = { service: 'live', path: '/', viewport: 'phone', release: 'r1', captured_at: '2026-11-01T10:00:00.000Z', format: 'png' };
+        const objects = [
+            { id: 'med_first', mime_type: 'image/png', size_bytes: 100, metadata: { ...meta } },
+            { id: 'med_second', mime_type: 'image/png', size_bytes: 100, metadata: { ...meta } },
+            // The WebP made from the first PNG, and a WebP of the same capture that names no PNG (a new capture's shot).
+            { id: 'med_first_webp', mime_type: 'image/webp', lifecycle_status: 'ready', size_bytes: 30, metadata: { ...meta, format: 'webp', source_object_id: 'med_first' } },
+            { id: 'med_plain_webp', mime_type: 'image/webp', lifecycle_status: 'ready', size_bytes: 30, metadata: { ...meta, format: 'webp' } },
+        ];
+        assert.strictEqual(storedSourceOf(objects[2]), 'med_first');
+        assert.strictEqual(storedSourceOf(objects[3]), null, 'a WebP that names no PNG replaces none');
+        const media = {
+            uploads: [], removed: [],
+            async listAll() { return objects.slice(); },
+            async download() { return png; },
+            async uploadPng(o) { this.uploads.push(o); return { id: 'med_second_webp' }; },
+            async remove(id) { this.removed.push(id); },
+        };
+        const r = await reencode({ media, dryRun: false, encode: async () => webp, wait: async () => {} });
+        assert.deepStrictEqual([r.reused, r.converted, r.failed], [1, 2, 0], JSON.stringify(r));
+        assert.deepStrictEqual(media.uploads.map((u) => u.metadata.source_object_id), ['med_second'], 'the second PNG gets its own WebP');
+        assert.deepStrictEqual(media.removed, ['med_first', 'med_second'], 'each PNG goes only once its own WebP is stored');
+    }),
+
+    test('an upload refused after the create step removes the object it made, so a retry leaves no empty upload in Media', async () => {
+        const { createMedia } = require('../lib/media');
+        const run = async (fail) => {
+            const calls = [];
+            const fetchImpl = async (url, init = {}) => {
+                const method = init.method || 'GET';
+                const path = new URL(url).pathname;
+                calls.push(`${method} ${path}`);
+                const json = (status, body) => ({ ok: status < 400, status, text: async () => (body == null ? '' : JSON.stringify(body)), json: async () => body });
+                if (path === '/oauth/token') return json(200, { access_token: 'test-token' });
+                if (method === 'POST' && path === '/api/v2/host/objects') return json(201, { id: 'med_new' });
+                if (method === 'PUT') return fail === 'content' ? json(429, { code: 'rate_limited' }) : json(200, {});
+                if (path.endsWith('/complete')) return fail === 'complete' ? json(500, { code: 'boom' }) : json(200, { object: { id: 'med_new', lifecycle_status: 'ready' } });
+                if (method === 'DELETE') return json(200, { ok: true });
+                return json(404, null);
+            };
+            const media = createMedia({ clientId: 'host', secret: 'not-a-secret', networkUrl: 'http://network.test', mediaUrl: 'http://media.test', fetchImpl });
+            let error = null;
+            try { await media.uploadPng({ data: Buffer.from('webp'), mime: 'image/webp' }); } catch (err) { error = err; }
+            return { error, deletes: calls.filter((c) => c.startsWith('DELETE ')) };
+        };
+        const content = await run('content');
+        assert.match(String(content.error && content.error.message), / 429\b/, 'the 429 still reaches the caller, which retries it');
+        assert.deepStrictEqual(content.deletes, ['DELETE /api/v2/host/objects/med_new'], 'a refused PUT removes the object');
+        const complete = await run('complete');
+        assert.match(String(complete.error && complete.error.message), / 500\b/);
+        assert.deepStrictEqual(complete.deletes, ['DELETE /api/v2/host/objects/med_new'], 'a failed complete removes the object');
+        const ok = await run(null);
+        assert.strictEqual(ok.error, null);
+        assert.deepStrictEqual(ok.deletes, [], 'a finished upload is kept');
     })
 ]);
