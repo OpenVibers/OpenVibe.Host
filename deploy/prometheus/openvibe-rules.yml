@@ -27,6 +27,16 @@ groups:
         labels: { severity: page }
         annotations:
           summary: "The readiness check has not completed a run for more than 20 minutes (openvibe-readyhealth.timer; check systemctl status openvibe-readyhealth.service)"
+      # A service that answers ready but names degraded checks in its openvibe-shared/ready body (an optional
+      # check failed, or a required one was skipped): ready-health.sh writes one openvibe_service_degraded line
+      # per check while it lasts. It still serves, so a ticket, never a page, and one per service, not per check.
+      # Only while the probe's last run is fresh: an old file is OpenVibeServiceReadyMissed, not a degraded service.
+      - alert: OpenVibeServiceDegraded
+        expr: max by (service) (openvibe_service_degraded) > 0 and on () (time() - openvibe_service_ready_last_run_timestamp < 20 * 60)
+        for: 1h
+        labels: { severity: ticket }
+        annotations:
+          summary: '{{ $labels.service }} has answered ready but degraded for an hour (checks: {{ range $i, $c := printf `openvibe_service_degraded{service="%s"}` $labels.service | query }}{{ if $i }}, {{ end }}{{ $c.Labels.check }}{{ end }}): it still serves; sudo ovhost status {{ $labels.service }}'
       # OpenVibe.AI's hourly balance probe (AI server/providers/balance.js; DeepSeek). Below $2 the owner must
       # top the provider up before every AI feature on the network starts failing. This pages: at zero every AI
       # feature on the network stops, and the account can fall that far within a day of normal use.
