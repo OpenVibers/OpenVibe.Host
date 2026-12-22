@@ -298,6 +298,8 @@ runTests([
         assert.deepStrictEqual([r.code, r.signal, r.stopped, checks], [124, 'SIGTERM', 'room is gone', 2]);
         const cut = await exec.run('dd', ['if=/dev/zero', `of=${file}`, 'bs=1000', 'count=300'], { maxFileBytes: 100000 });
         assert.deepStrictEqual([cut.signal, fs.statSync(file).size], ['SIGXFSZ', 100000]);
+        const hung = await exec.run('tail', ['-f', '/dev/null'], { watch: { everyMs: 5, silentMs: 40, check: () => new Promise(() => {}) } });
+        assert.deepStrictEqual([hung.signal, /did not answer/.test(hung.stopped)], ['SIGTERM', true], 'a check that hangs is not a yes');
         assert.strictEqual((await exec.run('true', [], { watch: { everyMs: 60000, check: async () => 'never asked' } })).stopped, undefined, 'one that ends first is not stopped');
     }),
 
