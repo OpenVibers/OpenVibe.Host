@@ -244,12 +244,14 @@ groups:
         annotations:
           summary: "WAL archiving to the pgBackRest repository is failing: point-in-time recovery is at risk"
       # Slow is not failed: the counter above stays still while segments pile up (roles/data/files/wal-metric.sh).
+      # The metric is a timestamp, so the age grows here: if wal-metric.timer stops, its last file ages and this fires
+      # too. No absent(): only a data host with a backup repository runs the timer.
       - alert: DataWalArchiveBehind
-        expr: openvibe_wal_archive_oldest_waiting_seconds > 1800
+        expr: time() - openvibe_wal_archive_oldest_waiting_timestamp_seconds > 1800
         for: 15m
         labels: { severity: page }
         annotations:
-          summary: "WAL archiving is over 30 minutes behind: that much would be lost with the disk, and the next backup will time out"
+          summary: "WAL archiving is over 30 minutes behind, or wal-metric.timer stopped measuring it: that much would be lost with the disk, and the next backup will time out"
       # Cluster-wide pgBackRest staleness. openvibe_pgbackrest_last_backup_age_seconds is written by
       # `ovhost backup --all` (the nightly verify pass reads the stanza and records the age of its newest
       # backup), NOT by the pgbackrest-backup@ unit's own backup-metric.sh: that keeps writing
