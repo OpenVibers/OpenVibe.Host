@@ -202,6 +202,20 @@ runTests([
         host = installed();
         host.put('/etc/sudoers.d/everyone', 'ALL ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
         await loose(host, /everyone gives ovbroker \(as ALL\) more than/);
+        // ALL anywhere in the user list gives every user the line, ovbroker too, not only ALL in the first place.
+        for (const line of ['alice, ALL ALL=(ALL) NOPASSWD: ALL', '%wheel, ALL ALL=(ALL) NOPASSWD: ALL', '%wheel,ALL ALL=(ALL) NOPASSWD: ALL', 'alice ,ALL ALL=(ALL) NOPASSWD: ALL']) {
+            host = installed();
+            host.put('/etc/sudoers.d/everyone', `${line}\n`, { mode: 0o440 });
+            await loose(host, /everyone gives ovbroker \(as ALL\) more than/);
+        }
+        // So does a User_Alias that holds ALL, whatever line then names the alias.
+        host = installed();
+        host.put('/etc/sudoers.d/everyone', 'User_Alias STAFF = alice, ALL\nSTAFF ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /everyone gives ovbroker \(as ALL\) more than[^\n]*User_Alias STAFF = alice, ALL/);
+        // ALL as the host, runas or command names no user: another user's full sudo leaves ovbroker installed.
+        host = installed();
+        host.put('/etc/sudoers.d/alice', 'alice ALL=(ALL:ALL) ALL\nalice, bob ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        assert.strictEqual((await host.cli('access-gate')).code, 0);
         host = installed();
         host.put('/etc/sudoers', `${host.read('/etc/sudoers')}@include /etc/sudoers.local\n`, { mode: 0o440 });
         host.put('/etc/sudoers.local', 'ovbroker ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
@@ -220,6 +234,65 @@ runTests([
         host = installed();
         host.put('/etc/sudoers.d/ovbroker-openvibe-ovh', "# ovbroker ALL=(ALL) ALL is what we do not want\novbroker ALL=(root) NOPASSWD: /usr/local/bin/ovhost\n", { mode: 0o440 });
         assert.strictEqual((await host.cli('access-gate')).code, 0);
+    }),
+
+    test('an argument regex that accepts an option or a path not listed is loose, whatever its spelling', async () => {
+        const withRe = (re) => {
+            const host = installed();
+            host.put('/usr/local/bin/ovx-gate', GATE.replace(/\ndeny\n$/, () => [
+                '', `re_deploy_opt='${re}'`, '# deploy',
+                'if [[ $n -eq 5 && "${w[0]}" == \'sudo\' && "${w[1]}" == \'ovhost\' && "${w[2]}" == \'deploy\' && "${w[3]}" =~ $re_deploy_svc && "${w[4]}" =~ $re_deploy_opt ]]; then log "ok: deploy $cmd"; exec sudo -n -- "${w[@]:1}"; fi',
+                'deny', ''].join('\n')), { mode: 0o755 });
+            return host;
+        };
+        // --force passes protected sessions and the freeze; --inventory names a file the broker can write, whose hooks run as root.
+        await loose(withRe('^--force$'), /re_deploy_opt accepts --force: the caller could pass an option the broker may not choose/);
+        await loose(withRe('^--inventory=/home/ovbroker/x$'), /re_deploy_opt accepts --inventory=\/home\/ovbroker\/x: the caller could pass an option/);
+        await loose(withRe('^--(wait-idle|restart|force)$'), /re_deploy_opt accepts --force:/);
+        await loose(withRe('^-[ab]+$'), /re_deploy_opt accepts -a:/);
+        await loose(withRe('^(--wait-idle|[-][-]f[o]rce)$'), /re_deploy_opt accepts --force:/);
+        await loose(withRe('^/home/ovbroker/x$'), /re_deploy_opt accepts \/home\/ovbroker\/x: the caller could pass a path/);
+        await loose(withRe('^[a-z]+[/][a-z]+$'), /re_deploy_opt accepts a\/a: the caller could pass a path/);
+        // A regex this check cannot read is refused, not guessed at.
+        await loose(withRe('^--(wait-idle|)$'), /re_deploy_opt has an empty alternative/);
+        await loose(withRe('^[a-z]{1,2}?$'), /re_deploy_opt stacks quantifiers/);
+        // The registry's own option regex, and read-only switches, pass.
+        for (const re of ['^--(wait-idle|restart)$', '^--no-fetch$', '^--(json|dry-run)$']) assert.strictEqual((await withRe(re).cli('access-gate')).code, 0, re);
+    }),
+
+    test('a home others can write, or one that is not the user\'s, is loose', async () => {
+        let host = installed();
+        await host.exec.mkdir('/home/ovbroker', { owner: 'ovbroker', mode: 0o777 });
+        await loose(host, /\/home\/ovbroker is writable by others \(mode 777\): they could replace \/home\/ovbroker\/.ssh/);
+        host = installed();
+        await host.exec.mkdir('/home/ovbroker', { owner: 'ubuntu', mode: 0o755 });
+        await loose(host, /\/home\/ovbroker belongs to ubuntu/);
+        // useradd's 0750 and the older 0755 are fine.
+        host = installed();
+        await host.exec.mkdir('/home/ovbroker', { owner: 'ovbroker', mode: 0o750 });
+        assert.strictEqual((await host.cli('access-gate')).code, 0);
+    }),
+
+    test('only a grant sudo reads counts: no /etc/sudoers, or no include of sudoers.d, is loose', async () => {
+        let host = installed();
+        await host.exec.removeFile('/etc/sudoers');
+        await loose(host, /\/etc\/sudoers is missing or unreadable: sudo reads no other file without it[\s\S]*ovbroker-openvibe-ovh lets ovbroker run \/usr\/local\/bin\/ovhost, but \/etc\/sudoers does not include it/);
+        host = installed();
+        host.put('/etc/sudoers', 'Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n', { mode: 0o440 });
+        await loose(host, /ovbroker-openvibe-ovh lets ovbroker run \/usr\/local\/bin\/ovhost, but \/etc\/sudoers does not include it[\s\S]*no sudoers entry lets ovbroker run/);
+    }),
+
+    test('an include cycle does not skip the sudoers.d check', async () => {
+        const host = installed();
+        host.put('/etc/sudoers', 'Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n@include /etc/sudoers.local\n', { mode: 0o440 });
+        host.put('/etc/sudoers.local', 'ovbroker ALL=(root) NOPASSWD: /usr/local/bin/ovhost\n@include /etc/sudoers\n', { mode: 0o440 });
+        // The grant sudo reads is in sudoers.local; the one in sudoers.d, which sudo does not read here, is only a warning.
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.match(r.out, /WARN .*ovbroker-openvibe-ovh lets ovbroker run \/usr\/local\/bin\/ovhost, but \/etc\/sudoers does not include it/);
+        // A file there that gives more is still reported, as without the cycle.
+        host.put('/etc/sudoers.d/ovbroker-openvibe-ovh', 'ovbroker ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /ovbroker-openvibe-ovh gives ovbroker more than \/usr\/local\/bin\/ovhost/);
     }),
 
     test('it needs root, takes no service, and runs without an inventory', async () => {
