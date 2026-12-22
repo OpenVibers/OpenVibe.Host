@@ -12,6 +12,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const { execFile, spawnSync } = require('child_process');
+const { createReadiness, skip } = require('openvibe-shared/ready');
 const { test, runTests } = require('./helpers');
 
 const SCRIPT = path.join(__dirname, '..', 'deploy', 'scripts', 'ready-health.sh');
@@ -25,6 +26,24 @@ function service(status, { location } = {}) {
         res.end(status >= 500 ? 'not ready' : 'ok');
     });
     s.hits = [];
+    return new Promise((resolve) => s.listen(0, '127.0.0.1', () => resolve(s)));
+}
+
+/** A service answering with the real openvibe-shared/ready handler and these checks. */
+function sharedService(name, checks) {
+    const ready = createReadiness({ service: name, checks });
+    const s = http.createServer((req, res) => { s.hits.push({ url: req.url }); ready.handler(req, res); });
+    s.hits = [];
+    return new Promise((resolve) => s.listen(0, '127.0.0.1', () => resolve(s)));
+}
+
+/** A service answering this status with this JSON body. */
+function jsonService(status, body) {
+    const s = http.createServer((req, res) => {
+        res.statusCode = status;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(body));
+    });
     return new Promise((resolve) => s.listen(0, '127.0.0.1', () => resolve(s)));
 }
 
@@ -132,6 +151,74 @@ runTests([
         assert.ok(Math.abs(Date.now() / 1000 - Number(lines[8].split(' ')[1])) < 60, 'the run timestamp is now');
         assert.ok(!/test-secret/.test(r.stdout) && !/test-secret/.test(r.stderr), 'a header secret is never printed');
         assert.deepStrictEqual(fs.readdirSync(textfile), [PROM], 'no temp file is left behind');
+    }),
+    test('a 200 "degraded" answer stays ready and writes openvibe_service_degraded for its own checks only', async () => {
+        const healthy = await sharedService('live', [{ name: 'db', check: () => true }]);
+        const optional = await sharedService('cam', [
+            { name: 'db', check: () => true },
+            { name: 'media', required: false, check: () => 'relay https://user:pw@relay.example/x?token=s3cret down' },
+        ]);
+        const skippedRequired = await sharedService('chat', [
+            { name: 'db', check: () => true },
+            { name: 'valkey', check: () => skip('not configured') },
+        ]);
+        const unverified = await sharedService('blog', [{ name: 'search', required: false, check: () => skip('not configured') }]);
+        const down = await sharedService('games', [
+            { name: 'db', check: () => 'no connection' },
+            { name: 'media', required: false, check: () => false },
+        ]);
+        const odd = await jsonService(200, { status: 'degraded', degraded: ['ok', 'Bad Name', 'x"} 0\nopenvibe_service_ready{service="live"', 7, 'ok'] });
+        const plain = await service(200);
+        const servers = [healthy, optional, skippedRequired, unverified, down, odd, plain];
+        const dir = base();
+        const textfile = textfileDir(dir);
+        const inventory = inventoryFile(dir, {
+            live: { ready: { url: `${originOf(healthy)}/api/ready` } },
+            cam: { ready: { url: `${originOf(optional)}/api/ready` } },
+            chat: { ready: { url: `${originOf(skippedRequired)}/api/ready` } },
+            blog: { ready: { url: `${originOf(unverified)}/api/ready` } },
+            games: { ready: { url: `${originOf(down)}/api/ready` } },
+            odd: { ready: { url: `${originOf(odd)}/api/ready` } },
+            tools: { ready: { url: `${originOf(plain)}/api/ready` } },
+        });
+        const r = await run(inventory, textfile);
+        for (const s of servers) s.close();
+        assert.strictEqual(r.status, 1, 'only games (503) fails the run');
+        const lines = r.stdout.trim().split('\n');
+        assert.deepStrictEqual(lines.filter((l) => l.startsWith('openvibe_service_ready{')), [
+            'openvibe_service_ready{service="blog"} 1',
+            'openvibe_service_ready{service="cam"} 1',
+            'openvibe_service_ready{service="chat"} 1',
+            'openvibe_service_ready{service="games"} 0',
+            'openvibe_service_ready{service="live"} 1',
+            'openvibe_service_ready{service="odd"} 1',
+            'openvibe_service_ready{service="tools"} 1',
+        ], 'a degraded 200 is ready; only the 503 is 0');
+        assert.deepStrictEqual(lines.filter((l) => l.startsWith('openvibe_service_degraded')), [
+            'openvibe_service_degraded{service="blog",check="_unverified"} 1',
+            'openvibe_service_degraded{service="cam",check="media"} 1',
+            'openvibe_service_degraded{service="chat",check="valkey"} 1',
+            'openvibe_service_degraded{service="odd",check="ok"} 1',
+        ], 'each degraded check of its own service, nothing for healthy, plain or not-ready answers');
+        const file = prom(textfile);
+        assert.match(file, /^# TYPE openvibe_service_degraded gauge$/m);
+        assert.strictEqual(file.match(/^openvibe_service_ready\{service="live"\}/gm).length, 1, 'a body cannot add a line');
+        assert.ok(!/relay|s3cret|pw@|not configured|no connection/.test(file + r.stdout + r.stderr), 'no detail or error text');
+        assert.match(lines[lines.length - 1], /^openvibe_service_ready_last_run_timestamp \d+$/);
+        assert.deepStrictEqual(fs.readdirSync(textfile), [PROM], 'no temp file is left behind');
+    }),
+    test('only degraded services exit 0: degraded is not an outage', async () => {
+        const optional = await sharedService('cam', [
+            { name: 'db', check: () => true },
+            { name: 'media', required: false, check: () => false },
+        ]);
+        const dir = base();
+        const textfile = textfileDir(dir);
+        const r = await run(inventoryFile(dir, { cam: { ready: { url: originOf(optional) } } }), textfile);
+        optional.close();
+        assert.strictEqual(r.status, 0, r.stderr);
+        assert.match(prom(textfile), /^openvibe_service_ready\{service="cam"\} 1$/m);
+        assert.match(prom(textfile), /^openvibe_service_degraded\{service="cam",check="media"\} 1$/m);
     }),
     test('all 2xx exits 0, a service without a ready URL is skipped, and the file is replaced in one rename', async () => {
         const live = await service(200);

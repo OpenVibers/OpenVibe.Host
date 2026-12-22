@@ -10,9 +10,12 @@
 #
 #   openvibe_service_ready{service="<id>"} 1   the ready URL answered 2xx: the service is ready
 #   openvibe_service_ready{service="<id>"} 0   any other answer (a 500, a 503, a redirect) or no answer
+#   openvibe_service_degraded{service="<id>",check="<name>"} 1   a 2xx whose openvibe-shared/ready body
+#                                              lists <name> in "degraded" (_unverified: no check passed)
 #   openvibe_service_ready_last_run_timestamp <seconds>   when the run finished
 #
 # A service with no ready URL gets no line: this check does not judge what the inventory does not declare.
+# A degraded answer is still ready (1): only the service's own checks are named, never a detail or error.
 # The file is written atomically (a temp file beside it, then rename), so Prometheus never reads half of it.
 # Exit: 0 every service is ready · 1 one is not · 2 the inventory could not be read or named no service with
 # a ready URL (the previous file is kept: an inventory that cannot be checked is not green).
@@ -22,7 +25,7 @@ INVENTORY=${OVHOST_INVENTORY:-/etc/openvibe/host.json}
 DIR=${TEXTFILE_DIR:-/var/lib/prometheus/node-exporter}
 OUT=$DIR/openvibe_service_ready.prom
 
-usage() { sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -112,15 +115,51 @@ fi
 
 LINES=()
 FAILED=0
+N=0
+: > "$TMP/answers"
 while IFS=$'\t' read -r id cfg; do
     [ -n "$id" ] || continue
-    code=$(curl -sS -o /dev/null --max-time 5 --connect-timeout 5 -w '%{http_code}' -K "$cfg" 2>/dev/null) || code=000
+    body=$TMP/body-$((N++))
+    code=$(curl -sS -o "$body" --max-time 5 --connect-timeout 5 -w '%{http_code}' -K "$cfg" 2>/dev/null) || code=000
     case "$code" in
-        2??) value=1 ;;
+        2??) value=1; printf '%s\t%s\n' "$id" "$body" >> "$TMP/answers" ;;
         *)   value=0; FAILED=$((FAILED + 1)) ;;
     esac
     LINES+=("openvibe_service_ready{service=\"$id\"} $value")
 done < "$TMP/probes"
+
+# The degraded checks of the services that answered 2xx, from the openvibe-shared/ready body: its
+# "degraded" list (a failed optional check, a skipped required one), or "_unverified" when the body says
+# degraded and names none (no check really passed). Only names that are check names (the shared pattern)
+# are written, at most 20 a service; anything that is not that JSON (a plain "ok") writes no line. This
+# never changes openvibe_service_ready: a degraded service is ready, and only it is marked.
+while IFS= read -r line; do
+    [ -n "$line" ] && LINES+=("$line")
+done < <(node - "$TMP/answers" <<'JS'
+const fs = require('fs');
+const NAME = /^[a-z][a-z0-9_.-]{0,63}$/;
+const MAX_BYTES = 256 * 1024;
+for (const row of fs.readFileSync(process.argv[2], 'utf8').split('\n')) {
+    const [id, file] = row.split('\t');
+    if (!id || !file) continue;
+    let body;
+    try {
+        const fd = fs.openSync(file, 'r');
+        const buf = Buffer.alloc(MAX_BYTES);
+        const n = fs.readSync(fd, buf, 0, MAX_BYTES, 0);
+        fs.closeSync(fd);
+        body = JSON.parse(buf.subarray(0, n).toString('utf8'));
+    } catch {
+        continue;
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) continue;
+    const listed = Array.isArray(body.degraded) ? body.degraded : [];
+    const names = [...new Set(listed.filter((n) => typeof n === 'string' && NAME.test(n)))].sort().slice(0, 20);
+    if (!names.length && body.status === 'degraded') names.push('_unverified');
+    for (const name of names) process.stdout.write(`openvibe_service_degraded{service="${id}",check="${name}"} 1\n`);
+}
+JS
+)
 
 LINES+=("openvibe_service_ready_last_run_timestamp $(date +%s)")
 
@@ -129,6 +168,8 @@ if [ -d "$DIR" ]; then
     if ! {
         echo '# HELP openvibe_service_ready 1 when the service ready URL answered 2xx within 5 s, 0 when it did not.'
         echo '# TYPE openvibe_service_ready gauge'
+        echo '# HELP openvibe_service_degraded 1 for each check a ready (2xx) service names as degraded in its ready body.'
+        echo '# TYPE openvibe_service_degraded gauge'
         echo '# HELP openvibe_service_ready_last_run_timestamp Unix time of the last readiness check that ran to the end.'
         echo '# TYPE openvibe_service_ready_last_run_timestamp gauge'
         printf '%s\n' "${LINES[@]}"
