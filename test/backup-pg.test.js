@@ -372,6 +372,27 @@ runTests([
         assert.ok(kept.includes('20260801-030000'), `the only dump on disk: ${kept}`);
     }),
 
+    test('pruning keeps the newest directory a drill can restore whole, although newer partial runs hold each part', async () => {
+        const { prune } = require('../lib/commands/backup');
+        const host = pgHost(), base = '/var/backups/openvibe/trade', lines = [];
+        const svc = host.inv.services.trade;
+        svc.databases.push({ ...svc.databases[0], name: 'ledger', database: 'ov_ledger' });
+        const objects = (svc.objects || []).map((o) => `${o.name}.tar.gz`);
+        const add = (stamp, ...names) => {
+            for (const file of names) host.put(`${base}/${stamp}/${file}`, 'x');
+            lines.push(JSON.stringify({ service: 'trade', at: '2026-09-01T00:00:00Z', ok: true, dir: `${base}/${stamp}`, files: names.map((file) => ({ name: 'x', file, bytes: 1 })) }));
+        };
+        add('20260701-030000', 'trade.dump', 'ledger.dump', ...objects);
+        add('20260801-030000', 'trade.dump', 'ledger.dump', ...objects);   // the last whole one
+        add('20260808-030000', 'trade.dump', ...objects);                  // ledger had to wait
+        add('20260815-030000', 'ledger.dump', ...objects);                 // trade had to wait
+        for (const d of ['01', '02', '03', '04', '05']) add(`202609${d}-030000`, 'objects.tar.gz');
+        host.put(`${STATE}/backups/trade.jsonl`, `${lines.join('\n')}\n`);
+        const { kept, removed } = await prune({ exec: host.exec, inv: host.inv, log: () => {} }, 'trade', { daily: 2, weekly: 1 });
+        assert.deepStrictEqual(['20260801-030000', '20260808-030000', '20260815-030000'].filter((d) => !kept.includes(d)), [], `kept: ${kept}`);
+        assert.ok(removed.includes('20260701-030000'), 'an older whole one still goes');
+    }),
+
     test('each waiting database reports its own wait, from its first postponement since its last good dump', async () => {
         const host = pgHost();
         host.pgDatabases.add('ov_ledger');

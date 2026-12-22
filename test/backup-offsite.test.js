@@ -405,6 +405,27 @@ runTests([
         assert.ok(!left.has(run(40)) && !left.has(run(45)), 'what holds no newest copy still goes');
     }),
 
+    test('off-host retention: the newest run that holds all of a service stays, although newer partial runs hold each part', async () => {
+        const host = backupHost();
+        const run = (d) => require('../lib/commands/backup').stamp(Date.parse('2026-09-22T12:00:00Z') - d * DAY);
+        // A second database, in the inventory the command reads.
+        const doc = JSON.parse(host.read('/etc/openvibe/host.json'));
+        doc.services.live.databases.push({ ...doc.services.live.databases[0], name: 'ledger', database: 'ov_ledger' });
+        host.put('/etc/openvibe/host.json', JSON.stringify(doc), { mode: 0o640, owner: 'root' });
+        host.pgDatabases.add('ov_ledger');
+        const whole = ['live/live.dump.ovbk', 'live/ledger.dump.ovbk'];
+        signedRun(host, run(70), whole);
+        signedRun(host, run(60), whole);                                                     // the last whole one
+        signedRun(host, run(50), whole.slice(0, 1));                                         // ledger had to wait
+        signedRun(host, run(45), whole.slice(1));                                            // live had to wait
+        for (let d = 31; d < 41; d++) signedRun(host, run(d), ['media/objects.tar.gz.ovbk']);
+        host.statfsFree = 10e9;
+        const r = await host.cli('backup', '--all', '--offsite', '--json');
+        assert.strictEqual(r.code, 0, r.out);
+        const left = new Set([...host.s3.objects.keys()].map((k) => k.split('/')[2]));
+        assert.deepStrictEqual([left.has(run(60)), left.has(run(70))], [true, false]);
+    }),
+
     test('off-host retention: a newer object no authentic manifest lists is not a copy; the older restorable one stays', async () => {
         const host = backupHost();
         const run = (d) => require('../lib/commands/backup').stamp(Date.parse('2026-09-22T12:00:00Z') - d * DAY);
