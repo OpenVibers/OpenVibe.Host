@@ -73,6 +73,7 @@ async function pgScenario({ drill: drillOverrides, backup = true } = {}) {
         items: () => ({ status: 200, body: ITEMS }),
     };
     host.psqlHandler = (database, sql) => {
+        if (/pg_database_size/.test(sql)) return undefined;   // the fake's own answer
         if (/left\((datname|rolname)/.test(sql)) return undefined;   // leftover-scratch lookups: the fake's catalog
         if (/pg_stat_archiver/i.test(sql)) return [{ n: String(host.pgArchiver.failed_count) }];
         if (/FROM "([a-z_]+)"/.test(sql)) return [{ n: String(database === 'ov_trade' ? host.drill.productionCount : host.drill.restoredCount) }];

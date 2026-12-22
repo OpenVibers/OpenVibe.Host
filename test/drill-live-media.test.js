@@ -64,6 +64,7 @@ async function liveHost({ switchInCheckout = true, drillBodies = null } = {}) {
     for (const [p, body] of Object.entries(prod)) host.http.set(`http://127.0.0.1:3000${p}`, () => ({ status: 200, body }));
     const counts = { users: 393, channels: 180, managed_streams: 140, streams: 5120, follows: 910, chat_messages: 250000 };
     host.psqlHandler = (db, sql) => {
+        if (/pg_database_size/.test(sql)) return undefined;   // the fake's own answer
         const m = /FROM "([a-z_]+)"/.exec(sql);
         return [{ n: m ? counts[m[1]] ?? 0 : 0 }];
     };
@@ -109,6 +110,7 @@ async function mediaHost({ switchInCheckout = true } = {}) {
     for (const tab of ['videos', 'clips']) host.http.set(`http://127.0.0.1:4100/browse?tab=${tab}`, () => ({ status: 200, body: BROWSE(tab) }));
     const counts = { media_objects: 6021, vods: 1300, clips: 4700, apps: 4 };
     host.psqlHandler = (database, sql) => {
+        if (/pg_database_size/.test(sql)) return undefined;   // the fake's own answer
         if (/pg_stat_archiver/i.test(sql)) return [{ n: String(host.pgArchiver.failed_count) }];
         const m = /FROM "([a-z_]+)"/.exec(sql);
         return [{ n: String(m ? counts[m[1]] ?? 0 : 0) }];
