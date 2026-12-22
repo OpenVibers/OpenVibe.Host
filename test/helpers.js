@@ -11,6 +11,15 @@ const { normalise } = require('../lib/inventory');
 
 const SECRET = 'sk_live_THIS_VALUE_MUST_NEVER_APPEAR_4f9a2c';
 
+/**
+ * A healthy answer as openvibe-shared/ready writes it: the service's own id, its time and a required check that
+ * passed. `ovhost status` reads a bare `{ status: 'ready' }` as unverified, so the fake services answer in full.
+ */
+function sharedReady(service, nowMs, extra = {}) {
+    const at = new Date(nowMs).toISOString();
+    return { ready: true, service, status: 'ready', checked_at: at, failed: [], degraded: [], skipped: [], checks: { boot: { status: 'ok', required: true, checked_at: at } }, ...extra };
+}
+
 function pkgJson(name, deps) {
     return JSON.stringify({ name, version: '1.0.0', dependencies: Object.fromEntries(deps.map((d) => [d, '^1.0.0'])) }, null, 2);
 }
@@ -198,7 +207,8 @@ function scenario({ network = false } = {}) {
     const readyFor = (unit) => () => {
         const u = host.units.get(unit);
         if (!u || u.active !== 'active') return { status: 502 };
-        return host.badShas.has(u.runningSha) ? { status: 503, body: { status: 'not_ready' } } : { status: 200, body: { status: 'ready', realtime_connections: host.sseConnections } };
+        const service = unit.replace(/^openvibe-/, '').replace(/\.service$/, '');
+        return host.badShas.has(u.runningSha) ? { status: 503, body: { status: 'not_ready' } } : { status: 200, body: sharedReady(service, host.exec.now(), { realtime_connections: host.sseConnections }) };
     };
     if (network) host.http.set('http://127.0.0.1:4000/api/ready', readyFor('openvibe-network.service'));
     host.http.set('http://127.0.0.1:3000/api/ready', readyFor('openvibe-live.service'));
@@ -259,4 +269,4 @@ async function runTests(tests) {
     if (failed) { console.log(`${failed} failed`); process.exit(1); }
 }
 
-module.exports = { scenario, push, test, runTests, SECRET, pkgJson, lifecycleDoc };
+module.exports = { scenario, push, test, runTests, SECRET, pkgJson, lifecycleDoc, sharedReady };

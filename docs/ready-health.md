@@ -76,6 +76,45 @@ sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl r
 The script lives in the `ovhost` CLI's own checkout (`/usr/local/lib/openvibe-host`), which
 `sudo ovhost self-update` brings up to `main`; the unit runs it from there.
 
+## `ovhost status`: what each service says about itself
+
+The timer only knows 2xx or not. `sudo ovhost status` also reads the body a service writes with
+`openvibe-shared/ready` and shows, for that service only:
+
+| Shown | Means |
+|---|---|
+| `ready` | a 2xx with nothing below. A plain 2xx (no body, text, or JSON that claims no readiness, such as `{}` or `{"ok":true}`) also reads `ready`, and so does a legacy liveness body such as Computer's `/api/health` `{"status":"ok","service":"openvibe-computer"}` |
+| `degraded(media)` | a 2xx naming the checks in the service's `degraded` list: optional checks that failed and required checks that were skipped. The service still serves. `degraded(unverified)`: no check really passed (status `ok` with its own ISO `checked_at` that is not stale) |
+| `STALE(db)` | a 2xx, but the answer (`since <time>`) or a required check is older than 15 minutes, or more than 60 seconds later than ovhost's clock |
+| `UNVERIFIED(checked_at)` | a 2xx whose readiness body cannot be checked: JSON that does not parse or was cut off (`body`), no `service` (`service`), no ISO `checked_at` that is a real date, a `ready` that is not `true`/`false` (`ready`), a `status` other than `ready`/`degraded`/`not_ready` (`status`), a `failed`, `degraded` or `skipped` that is not a list (its name), no `checks` map, or checks that are not named checks or whose `required` is not `true`/`false` (`checks`), or a required check with no ISO time (its name). A bare claim such as `{"ready":true}` or `{"status":"ready"}` is `UNVERIFIED(service)`. Not ready |
+| `NOT READY (200: db)` | a 2xx whose body says it is not ready: `ready: false`, status `not_ready`, any `failed` entry (one whose name cannot be shown included), or a required check that did not pass |
+| `NOT READY (answered as chat)` | the body names another service: none of its checks, times or failures are shown for this one |
+| `NOT READY (503: db)` | not a 2xx; the failed required checks the service named |
+| `NOT READY (ECONNREFUSED)` | no answer |
+
+A readiness body must name the service asked about in `service`: its inventory id, or the entry's
+`ready.service` when the service calls itself something else. A body naming another service, or none,
+never supplies this service's readiness, checks or failures. A JSON body claims readiness when it has
+`ready`, `checked_at`, `checks`, `failed`, `degraded` or `skipped`, a `status` other than `ok`, or one of
+these keys written another way (`Ready`, `checkedAt`, `STATUS`). Such a claim reads `ready` only with
+this service's id, a `checks` map and its own ISO `checked_at`. A legacy liveness body (no claim:
+`status` is `ok` or absent) may name the service by its id or as `openvibe-<id>`; any other name is
+another service's answer.
+
+Times are read as real calendar dates only: `2026-02-31`, `2025-02-29` or `24:00` is no time at all
+(not the day it would roll into), for the answer's `checked_at` and for every check's, optional ones
+included.
+
+A skipped optional check is not `degraded`: it is listed under `skipped` in `--json`, and the service
+still reads `ready` when another check passed. A time up to 60 seconds ahead (clock skew) counts as fresh.
+
+`--json` adds `state`, `checkedAt` (the service's time, rewritten as ISO 8601 UTC; a time in any other
+form is dropped), `observedAt` (when ovhost asked), the check names, `unverified` (what could not be
+checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
+`STALE`: a 2xx the body does not contradict, bound to this service, with evidence that can be checked.
+It shows only check names and times, never a check's detail or error text. A degraded or stale service
+says nothing about any other service.
+
 ## What it cannot see
 
 - A 2xx says the readiness endpoint answered, not that the service works: a readiness route that forgets

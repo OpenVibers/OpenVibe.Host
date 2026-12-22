@@ -19,7 +19,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { scenario, test, runTests, lifecycleDoc } = require('./helpers');
+const { scenario, test, runTests, lifecycleDoc, sharedReady } = require('./helpers');
 const { main } = require('../lib/cli');
 
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'd41-proof.sh');
@@ -68,7 +68,8 @@ function sourcesHost({ lockfileChange = false } = {}) {
     const ready = (unit) => () => {
         const u = host.units.get(unit);
         if (!u || u.active !== 'active') return { status: 502 };
-        return host.badShas.has(u.runningSha) ? { status: 503, body: { status: 'not_ready' } } : { status: 200, body: { status: 'ready' } };
+        const service = unit.replace(/^openvibe-/, '').replace(/\.service$/, '');
+        return host.badShas.has(u.runningSha) ? { status: 503, body: { status: 'not_ready' } } : { status: 200, body: sharedReady(service, host.exec.now()) };
     };
     host.http.set('http://127.0.0.1:4720/api/ready', ready(UNIT));
     host.http.set('http://127.0.0.1:4400/ready', ready('openvibe-chat.service'));
