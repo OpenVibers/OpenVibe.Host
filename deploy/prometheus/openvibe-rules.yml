@@ -81,6 +81,15 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: "{{ $labels.service }}: more than 5% of requests answered 5xx for 10 minutes"
+      # A worker failing the same way every hour (Bench's outbox retried for days without a grant and an Events
+      # source, 2026-11-02). `ovhost errors --metrics` writes the gauge; nothing runs it on a timer yet, so this stays
+      # quiet until an operator schedules it. One ticket per service, however many lines or shapes repeat.
+      - alert: OpenVibeErrorLoop
+        expr: max by (service) (openvibe_error_loops) > 0
+        for: 30m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.service }} has logged the same error every hour for hours ({{ $value }} shape(s)): sudo ovhost errors {{ $labels.service }}"
       - alert: DiskAlmostFull
         expr: node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} < 0.15
         for: 10m

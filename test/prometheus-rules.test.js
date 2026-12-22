@@ -12,4 +12,5 @@ assert.ok(/expr: sum\(ai_abuse_throttles\) > 20/.test(rules), 'it reads the AI g
 assert.ok(/alert: OpenVibeAiAbuseThrottling[\s\S]{0,200}severity: ticket/.test(rules), 'it opens a review item, never a page');
 assert.ok(/alert: OpenVibeAiProviderBalanceLow\n/.test(rules) && /alert: OpenVibeAiGpuInstanceNotDestroyed\n/.test(rules), 'the earlier AI alerts are untouched');
 assert.ok(/alert: OpenVibeDataTermsChanged\n\s+expr: sources_terms_attention > 0\n[\s\S]{0,80}severity: ticket/.test(rules), 'changed terms of a data source ring the bell, never a page');
+assert.ok(/alert: OpenVibeErrorLoop\n\s+expr: max by \(service\) \(openvibe_error_loops\) > 0\n[\s\S]{0,60}severity: ticket/.test(rules), 'a stuck error loop opens one ticket per service, never a page');
 console.log('prometheus rules: all checks passed');

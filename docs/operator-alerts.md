@@ -252,12 +252,27 @@ The release is its own series (`openvibe_browser_check_release_info`), so a fail
   offenders, duplicate scripts, JSON-LD the page does not show and statuses are in
   `/var/lib/openvibe-host/browser-watch/<site>.json` under `details`; the relay sends the first five to Network.
 
+## Recurring errors and stuck loops
+
+`sudo ovhost errors [<service>...]` reads the last 24 hours of each service's journal (its units, every worker
+instance, its auxiliary units; read-only) and groups the error lines by shape: ids, emails, addresses, numbers, times,
+query strings and values after a secret's name are folded, so one case is one group however many lines it wrote. It
+shows the top 20 groups per service and counts the rest as `others`. A shape seen in each of the last 6 hours
+(`--stuck-hours`) is a **stuck loop**, named once with its likely cause (`grant`, `source` or `other`); the command
+then exits 1. It found Bench's outbox case of 2026-11-02 (every event retried for days without a grant and an Events
+source) by hand; this does it in one command.
+
+`--metrics` writes `openvibe_error_loops{service}` to the textfile collector, and the `OpenVibeErrorLoop` rule opens
+one ticket per service after 30 minutes. Nothing runs `ovhost errors --metrics` on a timer yet, so the rule is quiet
+until an operator schedules it.
+
 ## Commands
 
 ```bash
 sudo ovhost alerts relay --dry-run   # what is firing, nothing sent
 sudo ovhost alerts relay             # deliver now
 sudo ovhost browser-watch --sites live --force   # check the current release now
+sudo ovhost errors bench --json       # error groups and stuck loops, last 24 h
 systemctl list-timers openvibe-alerts.timer
 ```
 
