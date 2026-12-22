@@ -67,6 +67,23 @@ sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl r
 The script lives in the `ovhost` CLI's own checkout (`/usr/local/lib/openvibe-host`), which
 `sudo ovhost self-update` brings up to `main`; the unit runs it from there.
 
+## `ovhost status`: what each service says about itself
+
+The timer only knows 2xx or not. `sudo ovhost status` also reads the body a service writes with
+`openvibe-shared/ready` and shows, for that service only:
+
+| Shown | Means |
+|---|---|
+| `ready` | a 2xx with nothing below (a plain 2xx with no body also reads `ready`) |
+| `degraded(media)` | a 2xx; the named optional checks failed or were skipped. The service still serves. `degraded(unverified)`: no check really passed |
+| `STALE(db)` | a 2xx, but the answer (`since <time>`) or a required check is older than 15 minutes, or later than now |
+| `NOT READY (503: db)` | not a 2xx; the failed required checks the service named |
+| `NOT READY (ECONNREFUSED)` | no answer |
+
+`--json` adds `state`, `checkedAt` (the service's time), `observedAt` (when ovhost asked) and the check
+names. It shows only check names and times, never a check's detail or error text. A degraded or stale
+service says nothing about any other service.
+
 ## What it cannot see
 
 - A 2xx says the readiness endpoint answered, not that the service works: a readiness route that forgets
