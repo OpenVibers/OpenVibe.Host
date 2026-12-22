@@ -148,6 +148,43 @@ runTests([
         assert.strictEqual(host.dumps.length, 2);
     }),
 
+    test('a dump that would not leave 15 GB free waits: nothing is started, the run stays good and says so, and it runs once there is room', async () => {
+        const GB = 1e9, host = pgHost();
+        host.psqlHandler = (database, sql) => (/pg_database_size\('ov_trade'\)/.test(sql) ? [{ bytes: String(54 * GB) }] : /pg_database_size/.test(sql) ? [{ bytes: '1000000' }] : undefined);
+        host.statfsFree = 25 * GB;
+        host.put('/var/lib/prometheus/node-exporter/.keep', '');
+        const r = await host.cli('backup', '--all');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.ok(!host.dumps.some((d) => d.database === 'ov_trade'), 'pg_dump never started');
+        assert.strictEqual(host.dumps.length, 2, 'the small ones are not held up');
+        const rec = lastRecord(host, 'trade');
+        assert.deepStrictEqual([rec.ok, rec.dir, rec.files.length, rec.files[0].postponed], [true, null, 1, true]);
+        assert.match(rec.files[0].skipped, /may need 54\.0 GB and 25\.0 GB is free/);
+        assert.match(r.out, /POSTPONED ov_trade/);
+        assert.match(host.read('/var/lib/prometheus/node-exporter/openvibe_backup.prom'), /^openvibe_backup_dumps_postponed 1$/m);
+        assert.ok(![...host.files.keys()].some((k) => k.includes('/trade/')), 'no empty backup directory is left');
+        // Still due on the next run, and taken when it fits (54 + 15 GB).
+        host.statfsFree = 80 * GB;
+        assert.strictEqual((await host.cli('backup', 'trade')).code, 0);
+        assert.ok(host.dumps.some((d) => d.database === 'ov_trade'));
+    }),
+
+    test('the last dump says how much room the next one may need: twice as much, never more than the database', async () => {
+        const GB = 1e9;
+        for (const [bytes, free, dumped] of [[4 * GB, 25 * GB, true], [19 * GB, 50 * GB, false], [19 * GB, 55 * GB, true], [40 * GB, 69 * GB, false], [40 * GB, 71 * GB, true]]) {
+            const host = pgHost();
+            host.psqlHandler = (database, sql) => (/pg_database_size/.test(sql) ? [{ bytes: String(54 * GB) }] : undefined);
+            seedDump(host, 8 * DAY);
+            const rec = lastRecord(host, 'trade');
+            rec.files[0].bytes = bytes;
+            host.put(`${STATE}/backups/trade.jsonl`, `${JSON.stringify(rec)}\n`);
+            host.statfsFree = free;
+            const r = await host.cli('backup', 'trade');
+            assert.strictEqual(r.code, 0, r.out);
+            assert.strictEqual(host.dumps.length === 1, dumped, `${bytes / GB} GB last time, ${free / GB} GB free`);
+        }
+    }),
+
     test('staging ownership: postgres owns the directory while pg_dump runs; all dumps use postgres', async () => {
         const host = pgHost();
         const stages = [];

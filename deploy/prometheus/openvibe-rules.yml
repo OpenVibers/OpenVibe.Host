@@ -101,6 +101,12 @@ groups:
         labels: { severity: page }
         annotations:
           summary: "The last ovhost backup --all run failed ({{ with query \"openvibe_backup_services{status='failed'}\" }}{{ . | first | value }}{{ end }} service(s) failed, or the off-site copy)"
+      - alert: OpenVibeDumpPostponed
+        expr: openvibe_backup_dumps_postponed > 0
+        for: 3d
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $value }} database dump(s) have waited three days for free disk space (pgBackRest still holds them; the off-site copy of the dump is old)"
       - alert: OpenVibeBackupMissed
         expr: time() - openvibe_backup_last_success_timestamp_seconds > 30 * 3600 or absent(openvibe_backup_last_run_timestamp_seconds)
         for: 30m
