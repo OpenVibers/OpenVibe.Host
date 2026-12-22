@@ -34,6 +34,12 @@ function installed(host = scenario()) {
     host.put('/etc/passwd', 'root:x:0:0:root:/root:/bin/bash\nubuntu:x:1000:1000::/home/ubuntu:/bin/bash\novbroker:x:1001:1001::/home/ovbroker:/bin/bash\n');
     host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu\nsystemd-journal:x:101:ovbroker\novbroker:x:1001:\n');
     host.put('/usr/local/bin/ovx-gate', GATE, { mode: 0o755 });
+    // ovhost as README "Installing on the host" leaves it: a root-owned checkout, linked from /usr/local/bin.
+    host.put('/usr/local/lib/openvibe-host/bin/ovhost', "#!/usr/bin/env node\nrequire('../lib/cli');\n", { mode: 0o755 });
+    host.put('/usr/local/lib/openvibe-host/lib/cli.js', "'use strict';\n");
+    host.put('/usr/local/lib/openvibe-host/node_modules/pg/package.json', '{"name":"pg"}');
+    host.exec.symlink('/usr/local/lib/openvibe-host/bin/ovhost', '/usr/local/bin/ovhost'); // synchronous in the fake
+    host.ensureDir('/home', 'root', 0o755);
     host.ensureDir('/home/ovbroker/.ssh', 'ovbroker', 0o700);
     host.put('/home/ovbroker/.ssh/authorized_keys', `${FORCED} ssh-ed25519 ${KEY} ov-broker@workstation\n`, { mode: 0o600, owner: 'ovbroker' });
     host.put('/etc/sudoers', 'Defaults env_reset\nroot ALL=(ALL:ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n', { mode: 0o440 });
@@ -58,6 +64,7 @@ runTests([
         assert.match(r.out, /ovx-gate allows 2 action\(s\) and refuses everything else/);
         assert.match(r.out, /1 key\(s\), each forced to \/usr\/local\/bin\/ovx-gate with restrict/);
         assert.match(r.out, /ovbroker may sudo \/usr\/local\/bin\/ovhost and nothing else/);
+        assert.match(r.out, /\/usr\/local\/bin\/ovhost \(\/usr\/local\/lib\/openvibe-host\/bin\/ovhost\) and its install are root's and writable by root only/);
         assert.match(r.out, /allow +deploy +sudo ovhost deploy <svc>/);
         assert.match(r.out, /ovbroker: installed and restricted$/m);
         assert.ok(!r.out.includes(KEY));
@@ -383,6 +390,88 @@ runTests([
         host.put('/srv/open/sudoers', 'Defaults env_reset\n', { mode: 0o440 });
         await host.exec.mkdir('/srv/open', { owner: 'ubuntu', mode: 0o755 });
         await loose(host, /\/srv\/open must be root's and writable by root only \(owner ubuntu/);
+    }),
+
+    test('a quoted or escaped sudoers name is the same name: sudo beyond ovhost through it is loose', async () => {
+        // sudoers(5) lets a user, uid, group or netgroup name be quoted, and a backslash escapes any character.
+        for (const [line, as] of [
+            ['"ovbroker" ALL=(ALL) NOPASSWD: ALL', ''],
+            ['"#1001" ALL=(ALL) NOPASSWD: ALL', ' \\(as #1001\\)'],
+            ['ov\\broker ALL=(ALL) NOPASSWD: ALL', ''],
+            ['%"ovbroker" ALL=(ALL) NOPASSWD: ALL', ' \\(as %ovbroker\\)'],
+            ['"ALL" ALL=(ALL) NOPASSWD: ALL', ' \\(as ALL\\)'],
+            ['alice, "ALL" ALL=(ALL) NOPASSWD: ALL', ' \\(as ALL\\)'],
+            ['User_Alias STAFF="ALL"', ' \\(as ALL\\)'],
+            ['User_Alias STAFF = alice, A\\LL', ' \\(as ALL\\)'],
+            // A quoted keyword is a user name, so this is a user list holding ALL, not an alias.
+            ['"Cmnd_Alias", ALL ALL=(ALL) NOPASSWD: ALL', ' \\(as ALL\\)'],
+            ['Defaults:"ovbroker" env_keep+=LD_PRELOAD', ''],
+        ]) {
+            const host = installed();
+            host.put('/etc/sudoers.d/zz-quoted', `${line}\nSTAFF ALL=(ALL) NOPASSWD: ALL\n`, { mode: 0o440 });
+            await loose(host, new RegExp(`zz-quoted gives ovbroker${as} more than /usr/local/bin/ovhost`));
+        }
+        // A quoted name of someone else, or ALL in a quoted host or command list, still names no ovbroker.
+        const host = installed();
+        host.put('/etc/sudoers.d/alice', '"alice" "ALL"=(ALL) NOPASSWD: ALL\n"al ice", bob ALL=(ALL) ALL\n', { mode: 0o440 });
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
+    }),
+
+    test('what sudo runs as ovhost must be root\'s, as must every directory above it and its install', async () => {
+        // Not installed: the grant runs nothing, and the gate's ovhost actions fail.
+        let host = installed();
+        await host.exec.removeFile('/usr/local/bin/ovhost');
+        await loose(host, /\/usr\/local\/bin\/ovhost is not installed: the gate's ovhost actions would fail/);
+        // The file the link names, writable by the broker: it would run its own code as root.
+        host = installed();
+        host.put('/usr/local/lib/openvibe-host/bin/ovhost', '#!/bin/sh\n', { mode: 0o666, owner: 'ovbroker' });
+        await loose(host, /\/usr\/local\/lib\/openvibe-host\/bin\/ovhost must be root's and writable by root only \(owner ovbroker, mode 666\): sudo runs it as root/);
+        // The same as a plain file in place of the link.
+        host = installed();
+        await host.exec.removeFile('/usr/local/bin/ovhost');
+        host.put('/usr/local/bin/ovhost', '#!/bin/sh\n', { mode: 0o666, owner: 'ovbroker' });
+        await loose(host, /\/usr\/local\/bin\/ovhost must be root's and writable by root only \(owner ovbroker, mode 666\): sudo runs it as root/);
+        // A target that is not <install>/bin/ovhost: what it loads is unknown, so it is not called restricted.
+        host = installed();
+        await host.exec.removeFile('/usr/local/bin/ovhost');
+        host.put('/usr/local/sbin/ovhost-real', '#!/bin/sh\n', { mode: 0o755 });
+        host.exec.symlink('/usr/local/sbin/ovhost-real', '/usr/local/bin/ovhost');
+        await loose(host, /\/usr\/local\/bin\/ovhost is \/usr\/local\/sbin\/ovhost-real, not <install>\/bin\/ovhost: this check cannot tell what code it loads/);
+        // A link to a file that is gone.
+        host = installed();
+        await host.exec.removeFile('/usr/local/lib/openvibe-host/bin/ovhost');
+        await loose(host, /\/usr\/local\/bin\/ovhost links to \/usr\/local\/lib\/openvibe-host\/bin\/ovhost, which is missing/);
+        // A directory above the install that others can write.
+        host = installed();
+        await host.exec.mkdir('/usr/local/lib/openvibe-host', { owner: 'ubuntu', mode: 0o755 });
+        await loose(host, /\/usr\/local\/lib\/openvibe-host must be root's and writable by root only \(owner ubuntu, mode 755\): whoever can write it can replace \/usr\/local\/bin\/ovhost/);
+        // Code the install loads (its lib, its node_modules) that others can write.
+        host = installed();
+        host.put('/usr/local/lib/openvibe-host/lib/cli.js', 'x', { mode: 0o644, owner: 'ovbroker' });
+        host.put('/usr/local/lib/openvibe-host/node_modules/pg/index.js', 'x', { mode: 0o666 });
+        await loose(host, /2 entries in \/usr\/local\/lib\/openvibe-host must be root's and writable by root only: [^\n]*lib\/cli.js \(owner ovbroker, mode 644\)[^\n]*node_modules\/pg\/index.js \(owner root, mode 666\)/);
+        // A link inside the install that leads to a directory others can write.
+        host = installed();
+        host.put('/home/ovbroker/evil.js', 'x', { mode: 0o644 });
+        await host.exec.mkdir('/home/ovbroker', { owner: 'ovbroker', mode: 0o750 });
+        await host.exec.symlink('/home/ovbroker/evil.js', '/usr/local/lib/openvibe-host/lib/extra.js');
+        await loose(host, /\/home\/ovbroker must be root's and writable by root only \(owner ovbroker[^\n]*lib\/extra.js, which \/usr\/local\/bin\/ovhost may load/);
+        // Dangling too: whoever can write where it points creates the code it loads.
+        host = installed();
+        await host.exec.mkdir('/srv/drop', { owner: 'ovbroker', mode: 0o755 });
+        await host.exec.symlink('/srv/drop/later.js', '/usr/local/lib/openvibe-host/lib/later.js');
+        await loose(host, /\/srv\/drop must be root's and writable by root only \(owner ovbroker[^\n]*lib\/later.js, which \/usr\/local\/bin\/ovhost may load/);
+    }),
+
+    test('a directory above the home that others can write is loose', async () => {
+        // Whoever can write /home can rename /home/ovbroker away and put a home with their own key in its place.
+        let host = installed();
+        await host.exec.mkdir('/home', { owner: 'root', mode: 0o777 });
+        await loose(host, /\/home must be root's and writable by root only \(owner root, mode 777\): whoever can write it can replace \/home\/ovbroker and the keys in it/);
+        host = installed();
+        await host.exec.mkdir('/home', { owner: 'ubuntu', mode: 0o755 });
+        await loose(host, /\/home must be root's and writable by root only \(owner ubuntu, mode 755\)/);
     }),
 
     test('it needs root, takes no service, and runs without an inventory', async () => {
