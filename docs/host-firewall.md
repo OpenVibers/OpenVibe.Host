@@ -35,6 +35,38 @@ Why it is not switched on without the owner:
 
 Enable it at a quiet time, with a second SSH session open, then run the browser check and a WebRTC publish and view.
 
+## Applying a policy with `ovhost firewall` (rolls itself back)
+
+`ovhost firewall` never enables anything by itself. `apply` refuses until the inventory has a `firewall` block
+with a check that runs from another machine:
+
+```json
+"firewall": {
+  "management": [{ "port": 22, "proto": "tcp" }],
+  "verify": { "argv": ["/usr/local/bin/<probe>", "<public address>", "22"], "as": "<user>", "timeoutSeconds": 20 },
+  "confirmSeconds": 180,
+  "recovery": "the provider's web console"
+}
+```
+
+The policy file is `{ "incoming": "deny", "outgoing": "allow", "allow": [{ "port": 22, "proto": "tcp" }, { "port": "49152:65535", "proto": "udp" }, …] }`.
+
+- `sudo ovhost firewall check <policy.json>` changes nothing: it says whether the policy keeps every management
+  port (default 22/tcp; a rule limited to a source counts only when `management[].from` lists it) and prints the
+  ufw commands.
+- `sudo ovhost firewall apply <policy.json>` refuses a policy that drops management access (exit 2). Otherwise it
+  saves the ufw files and state to `<stateDir>/firewall/pending.json` (root only), arms
+  `ovhost-firewall-rollback-<id>.timer` (`systemd-run --on-active=<confirmSeconds>`, the service bounded by
+  `RuntimeMaxSec=120`), and only then runs the ufw commands. Then it runs `verify`. Exit 0 from it means the port
+  was reached from outside: the timer is stopped and the policy stays (exit 0). Exit 1 means refused. Anything else
+  means the observer itself gave no answer, which does not prove the host failed. Either way the change is not
+  verified, so the saved rules come back at once (exit 3).
+- If that restore fails, the timer stays armed and retries (exit 4, manual intervention). Then use the
+  `recovery` path named in the message. `sudo ovhost firewall rollback` restores a pending change by hand.
+- `verify` must be an absolute path and must not name a loopback address: a check from the host itself proves
+  nothing about the way in. Use only a probe you are allowed to run: a plain TCP connect from a machine you
+  control to the management port.
+
 ## OpenVibe.Mail (M1, 2026-11-07)
 
 Inbound **TCP 25 only**. Stalwart M1 is receive-only: the rendered plan removes its submission

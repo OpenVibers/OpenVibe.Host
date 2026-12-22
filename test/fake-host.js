@@ -70,6 +70,7 @@ function createFakeHost({ root = true, user = 'root', hostname = 'fake-host', st
         pnpm: null, // (cwd, argv, as) -> undefined | { code, stderr } ; default installs every workspace package's deps
         onBuild: null, // (cwd, argv, as) -> undefined | { code, stderr } ; `pnpm build`
         systemdRuns: [],
+        onCommand: null, // (cmd, args, opts) -> undefined | { code, stdout, stderr } ; any command the fake does not model (ufw)
         nextPid: 40000,
         streamPiece: 4096, // readStream() yields files in pieces of this size
     };
@@ -662,7 +663,10 @@ function createFakeHost({ root = true, user = 'root', hostname = 'fake-host', st
                 put(dest, e.content, { owner: args.includes('-p') ? e.owner : opts.as || user, mode: args.includes('-p') ? e.mode : 0o644 });
                 return { code: 0, stdout: '', stderr: '' };
             }
-            default: return { code: 127, stdout: '', stderr: `fake host: no ${cmd}` };
+            default: {
+                const r = host.onCommand ? host.onCommand(cmd, args, opts) : undefined;
+                return r ? { code: 0, stdout: '', stderr: '', ...r } : { code: 127, stdout: '', stderr: `fake host: no ${cmd}` };
+            }
             }
         },
         async readFile(p) { host.reads.push(path.resolve(p)); const e = get(p); return e && e.type === 'file' ? (Buffer.isBuffer(e.content) ? e.content.toString('utf8') : String(e.content)) : null; },
