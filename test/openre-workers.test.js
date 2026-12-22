@@ -71,6 +71,7 @@ async function openreHost({ workersRunning = true } = {}) {
     // tables in the restored scratch database.
     const counts = { stream_definitions: 1, ingest_keys: 1, destinations: 0, migration_map: 0 };
     host.psqlHandler = (database, sql) => {
+        if (/pg_database_size/.test(sql)) return undefined;   // the fake's own answer
         if (/pg_stat_archiver/i.test(sql)) return [{ n: String(host.pgArchiver.failed_count) }];
         const m = /FROM "([a-z_]+)"/.exec(sql);
         return [{ n: String(m ? (counts[m[1]] || 0) : 0) }];
