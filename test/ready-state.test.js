@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { scenario, test, runTests } = require('./helpers');
-const { readyState: rawReadyState, readyLabel, STALE_SECONDS, SKEW_SECONDS } = require('../lib/ready-state');
+const { readyState: rawReadyState, readyLabel, readyIdentity, STALE_SECONDS, SKEW_SECONDS } = require('../lib/ready-state');
 const { normalise } = require('../lib/inventory');
 const { status } = require('../lib/commands/status');
 
@@ -189,6 +189,19 @@ runTests([
         assert.throws(() => normalise({ services: { x: { ...base, ready: { ...base.ready, service: 'Bad Id\n' } } } }), /ready\.service/);
     }),
 
+    test('review: one identity rule for ovhost status and ready-health.sh: the id, the ready.service alias, never an invalid alias', () => {
+        assert.strictEqual(readyIdentity('gallery', { url: 'http://127.0.0.1:1/' }), 'gallery');
+        assert.strictEqual(readyIdentity('gallery', { url: 'http://127.0.0.1:1/', service: 'openvibe-gallery' }), 'openvibe-gallery');
+        const base = { repo: '/opt/x', owner: 'ubuntu', ready: { url: 'http://127.0.0.1:1/api/ready' } };
+        // What the inventory refuses as ready.service, the raw reader (ready-health.sh) trusts no body for.
+        for (const bad of ['', 'Bad Id\n', 'Gallery', 7, true, {}]) {
+            assert.strictEqual(readyIdentity('gallery', { service: bad }), null, JSON.stringify(bad));
+            assert.throws(() => normalise({ services: { x: { ...base, ready: { ...base.ready, service: bad } } } }), /ready\.service/, JSON.stringify(bad));
+        }
+        const status = fs.readFileSync(path.join(__dirname, '..', 'lib', 'commands', 'status.js'), 'utf8');
+        assert.match(status, /service: readyIdentity\(svc\.id, svc\.ready\)/, 'ovhost status binds through the same rule');
+        assert.match(fs.readFileSync(path.join(__dirname, '..', 'deploy', 'scripts', 'ready-health.sh'), 'utf8'), /readyIdentity\(id, svc\.ready\)/);
+    }),
     test('point 2: a 2xx that says it is not ready, or whose structured evidence cannot be checked, is never ready', () => {
         const label = (r) => readyLabel({ ...r, status: 200 });
         // The body contradicts the status code: not ready, with the failed required checks it names or shows.

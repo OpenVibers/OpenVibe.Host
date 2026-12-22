@@ -47,6 +47,32 @@ function jsonService(status, body) {
     return new Promise((resolve) => s.listen(0, '127.0.0.1', () => resolve(s)));
 }
 
+/** A service answering this status with `chunk` written `times` times, so a body can be any size. */
+function rawService(status, chunk, times = 1) {
+    const s = http.createServer((req, res) => {
+        res.statusCode = status;
+        res.setHeader('content-type', 'application/json');
+        let i = 0;
+        const write = () => {
+            while (i < times) {
+                i += 1;
+                if (!res.write(chunk)) { res.once('drain', write); return; }
+            }
+            res.end();
+        };
+        res.on('error', () => {});
+        write();
+    });
+    return new Promise((resolve) => s.listen(0, '127.0.0.1', () => resolve(s)));
+}
+
+/** An openvibe-shared/ready body written by hand: `service`, its time and checks (each checked at `at`). */
+function readyBody(service, at, { degraded = [], failed = [], checks = {}, ...rest } = {}) {
+    const all = Object.fromEntries(Object.entries(checks).map(([name, c]) => [name, { checked_at: at, latency_ms: 1, ...c }]));
+    const status = failed.length ? 'not_ready' : degraded.length ? 'degraded' : 'ready';
+    return { ready: !failed.length, status, service, checked_at: at, failed, degraded, skipped: [], checks: all, ...rest };
+}
+
 const originOf = (s) => `http://127.0.0.1:${s.address().port}`;
 
 /** A port nothing listens on: the check is asked to meet a service that does not answer. */
@@ -198,8 +224,13 @@ runTests([
             'openvibe_service_degraded{service="blog",check="_unverified"} 1',
             'openvibe_service_degraded{service="cam",check="media"} 1',
             'openvibe_service_degraded{service="chat",check="valkey"} 1',
-            'openvibe_service_degraded{service="odd",check="ok"} 1',
         ], 'each degraded check of its own service, nothing for healthy, plain or not-ready answers');
+        assert.deepStrictEqual(lines.filter((l) => l.startsWith('openvibe_service_ready_state')), [
+            'openvibe_service_ready_state{service="blog",state="degraded"} 1',
+            'openvibe_service_ready_state{service="cam",state="degraded"} 1',
+            'openvibe_service_ready_state{service="chat",state="degraded"} 1',
+            'openvibe_service_ready_state{service="odd",state="unverified"} 1',
+        ], 'a degraded list with no service, time or checks is unverified, not degraded checks of odd');
         const file = prom(textfile);
         assert.match(file, /^# TYPE openvibe_service_degraded gauge$/m);
         assert.strictEqual(file.match(/^openvibe_service_ready\{service="live"\}/gm).length, 1, 'a body cannot add a line');
@@ -219,6 +250,114 @@ runTests([
         assert.strictEqual(r.status, 0, r.stderr);
         assert.match(prom(textfile), /^openvibe_service_ready\{service="cam"\} 1$/m);
         assert.match(prom(textfile), /^openvibe_service_degraded\{service="cam",check="media"\} 1$/m);
+    }),
+    test('review: another service\'s answer is wrong_service, never the probed service\'s degraded checks; ready gauge and exit stay HTTP-only', async () => {
+        // Synthetic Gallery's ready URL reaches Board (a mixed-up port): Board's degraded queue is not Gallery's.
+        const board = await sharedService('board', [
+            { name: 'db', check: () => true },
+            { name: 'queue', required: false, check: () => false },
+        ]);
+        const boardDown = await sharedService('board', [{ name: 'db', check: () => false }]);
+        const dir = base();
+        const textfile = textfileDir(dir);
+        const r = await run(inventoryFile(dir, {
+            gallery: { ready: { url: `${originOf(board)}/api/ready` } },
+            photos: { ready: { url: `${originOf(boardDown)}/api/ready` } },
+        }), textfile);
+        board.close();
+        boardDown.close();
+        assert.strictEqual(r.status, 1, 'the exit code follows the HTTP code only: photos got a 503');
+        const lines = r.stdout.trim().split('\n').filter((l) => !l.startsWith('openvibe_service_ready_last_run_timestamp'));
+        assert.deepStrictEqual(lines, [
+            'openvibe_service_ready{service="gallery"} 1',
+            'openvibe_service_ready{service="photos"} 0',
+            'openvibe_service_ready_state{service="gallery",state="wrong_service"} 1',
+            'openvibe_service_ready_state{service="photos",state="wrong_service"} 1',
+        ], 'wrong service, not gallery/queue');
+        assert.ok(!/queue|board/.test(prom(textfile)), 'none of the other service\'s checks or names are written');
+    }),
+    test('review: the configured ready.service alias binds the body; an alias that is not a service id reads no body', async () => {
+        const aliased = await sharedService('openvibe-gallery', [
+            { name: 'db', check: () => true },
+            { name: 'queue', required: false, check: () => false },
+        ]);
+        const unaliased = await sharedService('openvibe-gallery', [
+            { name: 'db', check: () => true },
+            { name: 'queue', required: false, check: () => false },
+        ]);
+        const badAlias = await sharedService('gallery', [
+            { name: 'db', check: () => true },
+            { name: 'queue', required: false, check: () => false },
+        ]);
+        const dir = base();
+        const textfile = textfileDir(dir);
+        const r = await run(inventoryFile(dir, {
+            gallery: { ready: { url: originOf(aliased), service: 'openvibe-gallery' } },
+            board: { ready: { url: originOf(unaliased) } },
+            cam: { ready: { url: originOf(badAlias), service: 'Not An Id' } },
+        }), textfile);
+        for (const s of [aliased, unaliased, badAlias]) s.close();
+        assert.strictEqual(r.status, 0, r.stderr);
+        const lines = r.stdout.trim().split('\n').filter((l) => !l.startsWith('openvibe_service_ready{') && !l.startsWith('openvibe_service_ready_last'));
+        assert.deepStrictEqual(lines, [
+            'openvibe_service_ready_state{service="board",state="wrong_service"} 1',
+            'openvibe_service_ready_state{service="gallery",state="degraded"} 1',
+            'openvibe_service_degraded{service="gallery",check="queue"} 1',
+        ]);
+        assert.match(r.stderr, /cam: ready\.service is not a service id; its ready body is not read/);
+        assert.match(r.stdout, /^openvibe_service_ready\{service="cam"\} 1$/m, 'the HTTP gauge is unchanged');
+    }),
+    test('review: stale, incomplete and contradictory 2xx bodies are read as ovhost status reads them; only a fresh own body is degraded', async () => {
+        const now = Date.now();
+        const fresh = new Date(now - 1000).toISOString();
+        const old = new Date(now - 3600e3).toISOString();
+        const queueDown = { db: { status: 'ok', required: true }, queue: { status: 'fail', required: false } };
+        const servers = {
+            fresh: await jsonService(200, readyBody('fresh', fresh, { degraded: ['queue'], checks: queueDown })),
+            stale: await jsonService(200, readyBody('stale', old, { degraded: ['queue'], checks: queueDown })),
+            nochecks: await jsonService(200, { status: 'degraded', service: 'nochecks', checked_at: fresh, degraded: ['queue'] }),
+            notime: await jsonService(200, { ...readyBody('notime', fresh, { degraded: ['queue'], checks: queueDown }), checked_at: 'yesterday' }),
+            contra: await jsonService(200, readyBody('contra', fresh, { failed: ['db'], degraded: ['queue'], checks: { db: { status: 'fail', required: true } } })),
+            healthy: await jsonService(200, readyBody('healthy', fresh, { checks: { db: { status: 'ok', required: true } } })),
+            plain: await service(200),
+        };
+        const dir = base();
+        const textfile = textfileDir(dir);
+        const r = await run(inventoryFile(dir, Object.fromEntries(Object.entries(servers).map(([id, s]) => [id, { ready: { url: originOf(s) } }]))), textfile);
+        for (const s of Object.values(servers)) s.close();
+        assert.strictEqual(r.status, 0, 'every answer was 2xx: the exit code is unchanged');
+        const lines = r.stdout.trim().split('\n');
+        assert.strictEqual(lines.filter((l) => / 1$/.test(l) && l.startsWith('openvibe_service_ready{')).length, 7, 'every 2xx is still openvibe_service_ready 1');
+        assert.deepStrictEqual(lines.filter((l) => l.startsWith('openvibe_service_ready_state') || l.startsWith('openvibe_service_degraded')), [
+            'openvibe_service_ready_state{service="contra",state="not_ready"} 1',
+            'openvibe_service_ready_state{service="fresh",state="degraded"} 1',
+            'openvibe_service_degraded{service="fresh",check="queue"} 1',
+            'openvibe_service_ready_state{service="nochecks",state="unverified"} 1',
+            'openvibe_service_ready_state{service="notime",state="unverified"} 1',
+            'openvibe_service_ready_state{service="stale",state="stale"} 1',
+        ], 'only the fresh, complete, own body names degraded checks; healthy and plain write nothing more');
+    }),
+    test('review follow-up: at most 256 KiB of a body is kept; a cut JSON body is unverified, the HTTP code still counts', async () => {
+        const fresh = new Date(Date.now() - 1000).toISOString();
+        // A body whose first part is a valid degraded answer, then 4 MiB more: it cannot be read whole.
+        const head = JSON.stringify(readyBody('big', fresh, { degraded: ['queue'], checks: { db: { status: 'ok', required: true }, queue: { status: 'fail', required: false } } }));
+        const big = await rawService(200, `${head.slice(0, -1)},"pad":"${'x'.repeat(4 * 1024 * 1024)}"}`);
+        const bigText = await rawService(200, 'x'.repeat(64 * 1024), 64);
+        const dir = base();
+        const textfile = textfileDir(dir);
+        const r = await run(inventoryFile(dir, { big: { ready: { url: originOf(big) } }, text: { ready: { url: originOf(bigText) } } }), textfile);
+        big.close();
+        bigText.close();
+        assert.strictEqual(r.status, 0, r.stderr);
+        const lines = r.stdout.trim().split('\n').filter((l) => !l.startsWith('openvibe_service_ready_last'));
+        assert.deepStrictEqual(lines, [
+            'openvibe_service_ready{service="big"} 1',
+            'openvibe_service_ready{service="text"} 1',
+            'openvibe_service_ready_state{service="big",state="unverified"} 1',
+        ], 'a cut JSON body is never read by its first part; a long plain 2xx stays plain');
+        const script = fs.readFileSync(SCRIPT, 'utf8');
+        assert.match(script, /^BODY_MAX=262144$/m);
+        assert.match(script, /\| head -c \$\(\(BODY_MAX \+ 1\)\) > "\$body"/, 'curl writes through head, so no more than BODY_MAX+1 bytes reach the disk');
     }),
     test('all 2xx exits 0, a service without a ready URL is skipped, and the file is replaced in one rename', async () => {
         const live = await service(200);

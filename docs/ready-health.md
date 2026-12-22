@@ -14,14 +14,30 @@ textfile collector in one rename:
 | 2xx | the service answers its readiness endpoint | `openvibe_service_ready{service="<id>"} 1` |
 | any other status (a 500, a 503, a redirect), or no answer at all | not ready | `openvibe_service_ready{service="<id>"} 0` |
 | a service with no `ready.url` | nothing declared to judge | no line |
-| 2xx with an `openvibe-shared/ready` body listing checks in `degraded` | ready, but a failed optional check or a skipped required one | `openvibe_service_ready{…} 1` and `openvibe_service_degraded{service="<id>",check="<name>"} 1` for each |
-| 2xx with `"status": "degraded"` and no name in `degraded` | ready, but no check really passed | `openvibe_service_degraded{service="<id>",check="_unverified"} 1` |
+| 2xx whose body is this service's own, fresh `openvibe-shared/ready` answer and reads degraded | ready, but a failed optional check or a skipped required one | `openvibe_service_ready{…} 1`, `openvibe_service_ready_state{service="<id>",state="degraded"} 1` and `openvibe_service_degraded{service="<id>",check="<name>"} 1` for each |
+| the same with no check name to give | ready, but no check really passed | `openvibe_service_degraded{service="<id>",check="_unverified"} 1` |
+| 2xx whose body names another service (or not the entry's `ready.service`) | another service answered this URL | `openvibe_service_ready{…} 1` and `openvibe_service_ready_state{…,state="wrong_service"} 1`; none of its checks |
+| non-2xx whose body names another service | the same, and not ready | `openvibe_service_ready{…} 0` and `state="wrong_service"` |
+| 2xx whose answer or a required check is old (or ahead of the clock) | stale evidence, not today's degraded | `state="stale"`; no check names |
+| 2xx whose readiness evidence cannot be checked (no `service`, time or checks, mistyped fields, or a JSON body longer than 256 KiB) | unverified | `state="unverified"`; no check names |
+| 2xx whose body says it is not ready (`ready: false`, a `failed` name) | a contradiction | `state="not_ready"` |
 
-Degraded is its own metric: a 200 "degraded" answer never sets `openvibe_service_ready` to 0, never pages
-`OpenVibeServiceNotReady`, and marks only the service that said it. A plain 2xx (not that JSON), a healthy
-body and a not-ready answer write no degraded line. Only check names from the body are used (the shared
-name pattern, at most 20 a service, the first 256 KiB read); a check's detail or error text is never
-written.
+The body is read by `lib/ready-state.js`, the same reading `ovhost status` shows (the table below), so the
+timer and the operator see one answer. It is bound to the service asked: its inventory id, or the entry's
+`ready.service` when the service calls itself something else (an entry whose `ready.service` is not a
+service id gets no body read, and a line on stderr). Another service's answer, an old one and one that
+cannot be checked never supply this service's degraded checks.
+
+`openvibe_service_ready` and the exit code still come from the HTTP code alone, as before this metric: a
+body never turns a 2xx into 0 or fails the run, so `OpenVibeServiceNotReady` pages exactly as it did. A
+2xx that reads `ready`, and a plain 2xx (no readiness JSON), write only the `openvibe_service_ready` line;
+a non-2xx writes a state line only for `wrong_service`, since 0 already says not ready. Only check names
+(the shared name pattern, at most 20 a service) are written; a check's detail or error text never is.
+
+At most the first 256 KiB of a body is kept: curl writes through `head`, so a longer body never reaches the
+disk. A JSON body cut there is `unverified`, never read by its first part; the HTTP code still counts
+(curl's "could not write the rest" is not a failed answer). One difference from before: a 2xx whose body
+is longer than 256 KiB and would have taken more than 5 s in full now reads 1 instead of a timeout.
 
 Every completed run also writes `openvibe_service_ready_last_run_timestamp` (Unix seconds), so a check
 that stops running is noticed too.
@@ -41,7 +57,8 @@ half a file. It prints the lines it wrote.
   could not be read.
 - **Secrets**: it reads no env file and prints nothing from one. A `ready.headers` value (for example the
   Tools gateway's `Host`) reaches curl through a mode-0600 temp file and is never echoed; the metrics are a
-  service id, a check name and 0 or 1. A ready body is kept in the same private temp folder for the run.
+  service id, a check name or state and 0 or 1. At most 256 KiB of each ready body is kept, in the same
+  private temp folder, for the run.
 
 After a deploy, or to run it by hand now:
 
