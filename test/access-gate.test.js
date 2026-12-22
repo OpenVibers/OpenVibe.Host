@@ -295,6 +295,96 @@ runTests([
         await loose(host, /ovbroker-openvibe-ovh gives ovbroker more than \/usr\/local\/bin\/ovhost/);
     }),
 
+    test('a comment after an include is dropped as sudo drops it, and the file it names is read', async () => {
+        // `@include /etc/sudoers.local # note`: sudo reads /etc/sudoers.local, so its full sudo must not pass unseen.
+        for (const directive of ['@include /etc/sudoers.local # note', '#include /etc/sudoers.local\t# note', '@include "/etc/sudoers.local" # note', '@include /etc/sudoers.local #']) {
+            const host = installed();
+            host.put('/etc/sudoers', `${host.read('/etc/sudoers')}${directive}\n`, { mode: 0o440 });
+            host.put('/etc/sudoers.local', 'ovbroker ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+            await loose(host, /\/etc\/sudoers.local gives ovbroker more than \/usr\/local\/bin\/ovhost/);
+        }
+        let host = installed();
+        host.put('/etc/sudoers', `${host.read('/etc/sudoers')}@includedir /etc/more.d # local grants\n`, { mode: 0o440 });
+        host.put('/etc/more.d/local', 'ovbroker ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /\/etc\/more.d\/local gives ovbroker more than/);
+        // A path this check cannot read the way sudo does is an error, not a skipped file.
+        host = installed();
+        host.put('/etc/sudoers', `${host.read('/etc/sudoers')}@include /etc/sudoers#local\n`, { mode: 0o440 });
+        await loose(host, /has @include \/etc\/sudoers#local: its path holds a #, which this check does not follow/);
+        host = installed();
+        host.put('/etc/sudoers', `${host.read('/etc/sudoers')}@include /etc/sudoers.local extra\n`, { mode: 0o440 });
+        await loose(host, /its path is followed by extra, which this check does not follow/);
+        // A comment ends at its line: a trailing backslash in it continues nothing, and the next line is a rule.
+        host = installed();
+        host.put('/etc/sudoers.d/zz-note', '# an old note \\\novbroker ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /zz-note gives ovbroker more than \/usr\/local\/bin\/ovhost: ovbroker ALL=\(ALL\) NOPASSWD: ALL/);
+        // A comment after the grant itself is dropped, so the grant is the generator's; a uid is not a comment.
+        host = installed();
+        host.put('/etc/sudoers.d/ovbroker-openvibe-ovh', 'ovbroker ALL=(root) NOPASSWD: /usr/local/bin/ovhost # the gate\n', { mode: 0o440 });
+        assert.strictEqual((await host.cli('access-gate')).code, 0);
+        host = installed();
+        host.put('/etc/sudoers.d/ovbroker-openvibe-ovh', 'ovbroker ALL=(#0) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /ovbroker-openvibe-ovh gives ovbroker more than \/usr\/local\/bin\/ovhost: ovbroker ALL=\(#0\) NOPASSWD: ALL/);
+    }),
+
+    test('a file sudo skips by its name does not count as the grant', async () => {
+        // @includedir skips a name with a . anywhere or ending in ~: sudo never reads ovbroker.conf.
+        for (const name of ['ovbroker.conf', 'ovbroker-openvibe-ovh~']) {
+            const host = installed();
+            await host.exec.removeFile('/etc/sudoers.d/ovbroker-openvibe-ovh');
+            host.put(`/etc/sudoers.d/${name}`, 'ovbroker ALL=(root) NOPASSWD: /usr/local/bin/ovhost\n', { mode: 0o440 });
+            const r = await host.cli('access-gate');
+            assert.strictEqual(r.code, 2, r.out);
+            if (name.includes('.')) assert.match(r.out, /ovbroker\.conf lets ovbroker run \/usr\/local\/bin\/ovhost, but sudo skips it: @includedir reads no file whose name holds a \. or ends in ~/);
+            assert.match(r.out, /no sudoers entry lets ovbroker run \/usr\/local\/bin\/ovhost/);
+        }
+        // Next to the real grant, a dotted file that gives more is still reported: one rename makes it live.
+        const host = installed();
+        host.put('/etc/sudoers.d/extra.conf', 'ovbroker ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /extra\.conf gives ovbroker more than/);
+    }),
+
+    test('a key option the generator does not write, or a line that is not a key, is loose', async () => {
+        for (const [opts, what] of [['cert-authority', 'cert-authority'], ['tunnel="0"', 'tunnel'], ['no-touch-required', 'no-touch-required'], ['principals="root"', 'principals'], ['frobnicate', 'frobnicate']]) {
+            const host = installed();
+            host.put('/home/ovbroker/.ssh/authorized_keys', `${FORCED},${opts} ssh-ed25519 ${KEY} x\n`, { mode: 0o600, owner: 'ovbroker' });
+            await loose(host, new RegExp(`key 1 has ${what}: a broker key carries only restrict, command= and options that narrow it`));
+        }
+        for (const line of [`${FORCED} ssh-bogus ${KEY} x`, `${FORCED} ecdsa-sha2-anything ${KEY}`, `${FORCED} ssh-ed25519`, `${FORCED} ssh-ed25519 not;base64`]) {
+            const host = installed();
+            host.put('/home/ovbroker/.ssh/authorized_keys', `${line}\n`, { mode: 0o600, owner: 'ovbroker' });
+            await loose(host, /key 1 is not a key sshd reads/);
+        }
+        // Options that only narrow the key still pass.
+        const host = installed();
+        host.put('/home/ovbroker/.ssh/authorized_keys', `from="10.0.0.1,192.168.1.0/24",${FORCED},no-pty,expiry-time="20270101" ssh-ed25519 ${KEY} x\n`, { mode: 0o600, owner: 'ovbroker' });
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
+    }),
+
+    test('a directory others can write above the gate or a sudoers file is loose', async () => {
+        let host = installed();
+        await host.exec.mkdir('/etc/sudoers.d', { owner: 'root', mode: 0o777 });
+        await loose(host, /\/etc\/sudoers.d must be root's and writable by root only \(owner root, mode 777\): whoever can write it can replace/);
+        host = installed();
+        await host.exec.mkdir('/etc/sudoers.d', { owner: 'ubuntu', mode: 0o755 });
+        await loose(host, /\/etc\/sudoers.d must be root's and writable by root only \(owner ubuntu/);
+        host = installed();
+        await host.exec.mkdir('/usr/local/bin', { owner: 'root', mode: 0o775 });
+        await loose(host, /\/usr\/local\/bin must be root's and writable by root only \(owner root, mode 775\): whoever can write it can replace \/usr\/local\/bin\/ovx-gate and \/usr\/local\/bin\/ovhost/);
+        // An included directory others can write is root for them even while it holds no file.
+        host = installed();
+        host.put('/etc/sudoers', `${host.read('/etc/sudoers')}@includedir /opt/sudo.d\n`, { mode: 0o440 });
+        await host.exec.mkdir('/opt/sudo.d', { owner: 'root', mode: 0o1777 });
+        await loose(host, /\/opt\/sudo.d must be root's and writable by root only[^\n]*the files sudo reads from \/opt\/sudo.d/);
+        // So is the directory of an included file.
+        host = installed();
+        host.put('/etc/sudoers', `${host.read('/etc/sudoers')}@include /srv/open/sudoers\n`, { mode: 0o440 });
+        host.put('/srv/open/sudoers', 'Defaults env_reset\n', { mode: 0o440 });
+        await host.exec.mkdir('/srv/open', { owner: 'ubuntu', mode: 0o755 });
+        await loose(host, /\/srv\/open must be root's and writable by root only \(owner ubuntu/);
+    }),
+
     test('it needs root, takes no service, and runs without an inventory', async () => {
         const host = createFakeHost({ root: false, user: 'ubuntu' });
         const lines = [];
