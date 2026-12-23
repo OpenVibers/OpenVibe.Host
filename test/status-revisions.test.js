@@ -222,6 +222,54 @@ runTests([
         }
     }),
 
+    // The process's own directory, as the kernel names it: a release pruned under a running process reads
+    // "<dir> (deleted)" in /proc/<pid>/cwd (2026-10-17: Live ran 2.5 hours from a pruned release).
+    test('a process whose release directory was deleted is "deleted", never verified, even when the name is back', async () => {
+        const host = await liveHost();
+        liveDescriptor(host);
+        forbidMutation(host);
+        const pid = host.units.get('openvibe-live.service').mainPid;
+        const cur = host.resolve(host.inv.services.live.release.current);
+        const pruned = '20260101-000000-abcdef12';
+        // Pruned, `current` elsewhere: the release is named as it is, not "<id>?(deleted)".
+        host.procCwd.set(pid, `${host.releaseDir(pruned)} (deleted)`);
+        let { live } = await statusJson(host, 'live');
+        assert.strictEqual(live.process.state, 'deleted');
+        assert.strictEqual(live.process.release, pruned);
+        assert.strictEqual(live.process.sha, null);
+        assert.match(live.process.reason, /deleted while it runs/);
+        assert.match((await host.cli('status', 'live')).out, new RegExp(`process ${pruned} DELETED \\(`));
+        // Pruned and made again under the same name (sha12 ids, a redeploy of the same commit): the process still
+        // runs the removed copy, from its root or from a directory below it.
+        for (const cwd of [`${cur} (deleted)`, `${cur}/server (deleted)`]) {
+            host.procCwd.set(pid, cwd);
+            ({ live } = await statusJson(host, 'live'));
+            assert.strictEqual(live.process.state, 'deleted', cwd);
+            assert.strictEqual(live.process.release, host.firstRelease, cwd);
+            assert.strictEqual(live.process.sha, null, cwd);
+        }
+        // The same directory, not removed, is verified.
+        host.procCwd.set(pid, `${cur}/server`);
+        ({ live } = await statusJson(host, 'live'));
+        assert.strictEqual(live.process.state, 'verified');
+    }),
+
+    test('a running unit with no main pid leaves the process unknown; an exited oneshot runs nothing', async () => {
+        const host = await liveHost({ units: ['openvibe-live.service', 'openvibe-live-worker.service'] });
+        liveDescriptor(host);
+        forbidMutation(host);
+        const worker = host.units.get('openvibe-live-worker.service');
+        Object.assign(worker, { mainPid: 0, sub: 'running' });
+        let { live } = await statusJson(host, 'live');
+        assert.strictEqual(live.runtime, 'running');
+        assert.strictEqual(live.process.state, 'unknown', 'one unit\'s code was never looked at');
+        assert.match(live.process.reason, /openvibe-live-worker\.service it runs with no main process/);
+        worker.sub = 'exited';
+        ({ live } = await statusJson(host, 'live'));
+        assert.strictEqual(live.process.state, 'verified');
+        assert.strictEqual(live.process.release, host.firstRelease);
+    }),
+
     // Point 2: one on-disk release for the sha and the pins, through deploy and rollback.
     test('a rollback between reads: the code sha and the pins come from one release, never two', async () => {
         const host = await liveHost();
