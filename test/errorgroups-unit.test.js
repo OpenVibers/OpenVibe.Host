@@ -86,6 +86,24 @@ runTests([
         assert.match(host.files.get(PROM_FILE).content, /^openvibe_error_groups_read_ok\{service="live"\} 0$/m);
     }),
 
+    test('an inventory that cannot be loaded fails the unit: it is not the stuck-loop exit the unit accepts', async () => {
+        for (const [why, spoil] of [
+            ['missing', (host) => host.files.delete('/etc/openvibe/host.json')],
+            ['not JSON', (host) => host.put('/etc/openvibe/host.json', '{"services": {', { mode: 0o640, owner: 'root' })],
+        ]) {
+            const host = scenario();
+            host.put('/var/lib/prometheus/node-exporter/.keep', '');
+            spoil(host);
+            const r = await runUnit(host);
+            assert.strictEqual(r.code, 2, `${why}: ${r.out}`);
+            assert.ok(!successCodes().includes(r.code), `${why}: exit ${r.code} would pass the unit with no gauge written`);
+            assert.match(r.out, /host\.json/, why);
+            assert.ok(!host.files.get(PROM_FILE), `${why}: nothing was read, nothing is written`);
+        }
+        const named = await scenario().cli('errors', 'nosuch');
+        assert.strictEqual(named.code, 2, `a service the inventory does not list is not a stuck loop: ${named.out}`);
+    }),
+
     test('the timer comes round hourly, and a run never leaves the gauge older than the rules\' 3-hour window', () => {
         assert.strictEqual(seconds(directive(timer, 'OnUnitActiveSec')), 3600);
         assert.ok(directive(timer, 'OnBootSec'), 'it starts after a boot too');

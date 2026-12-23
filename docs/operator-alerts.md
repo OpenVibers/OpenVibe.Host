@@ -268,7 +268,8 @@ grant and an Events source) by hand; this does it in one command.
 
 A read that failed, timed out, was capped at 50,000 lines short of the stuck window, held unparsable lines, or ran on
 a journal that does not reach back over the stuck window says so (`partial read (...)`, `not read (...)`): a loop it
-saw is real, but "no loop" is unknown, and the command exits 2.
+saw is real, but "no loop" is unknown, and the command exits 2. So does an inventory it could not load or a service
+it does not list: nothing was read, and exit 1 always means a stuck loop.
 
 `--metrics` updates `openvibe_error_groups.prom` in the textfile collector for the services it read, and leaves every
 other service's lines as they were: `openvibe_error_loops{service}` (only when known),
@@ -279,7 +280,8 @@ than 3 hours. A missing textfile directory or a failed write is reported and exi
 
 `openvibe-errorgroups.timer` runs `ovhost errors --metrics` every hour (`deploy/systemd`). It is off until an operator
 installs it (below); until then the gauges are never written and both rules stay quiet. Exit 1 (a loop found and
-written) counts as a good run; exit 2 marks the unit failed.
+written) counts as a good run; exit 2 (a journal not read, the gauges not written, or `/etc/openvibe/host.json` missing
+or refused) marks the unit failed.
 
 ## Commands
 
