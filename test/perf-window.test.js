@@ -11,6 +11,8 @@ const { scenario, test, runTests } = require('./helpers');
 const PROM = 'http://127.0.0.1:9090/api/v1/query?';
 const H = 3600 * 1000;
 const LOG = '/var/lib/openvibe-host/releases/live.jsonl';
+// openvibe-shared/metrics' default buckets (seconds); past the last one is only +Inf.
+const BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
 
 /** A fake Prometheus over timed requests { t, ms, method, route } and process starts (ms) of the job "live". */
 function withProm(host, { requests = [], starts = [], down = false, noStartSeries = false } = {}) {
@@ -35,7 +37,16 @@ function withProm(host, { requests = [], starts = [], down = false, noStartSerie
             m = /^histogram_quantile\(([\d.]+), sum by \(le\) \(increase\(http_request_duration_seconds_bucket\{(.*)\}\[(\d+)s\]\)\)\)$/.exec(query);
             if (m) {
                 const xs = pick(m[2], Number(m[3])).map((r) => r.ms / 1000).sort((a, b) => a - b);
-                return vector(xs.length ? xs[Math.max(0, Math.ceil(Number(m[1]) * xs.length) - 1)] : 'NaN');
+                // As Prometheus does: a quantile in the +Inf bucket answers the largest finite bound.
+                const v = xs.length ? xs[Math.max(0, Math.ceil(Number(m[1]) * xs.length) - 1)] : 'NaN';
+                return vector(v > BUCKETS[BUCKETS.length - 1] ? BUCKETS[BUCKETS.length - 1] : v);
+            }
+            m = /^sum by \(le\) \(increase\(http_request_duration_seconds_bucket\{(.*)\}\[(\d+)s\]\)\)$/.exec(query);
+            if (m) {
+                const xs = pick(m[1], Number(m[2])).map((r) => r.ms / 1000);
+                if (!xs.length) return vector(null);
+                const result = [...BUCKETS, Infinity].map((le) => ({ metric: { le: le === Infinity ? '+Inf' : String(le) }, value: [0, String(xs.filter((x) => x <= le).length)] }));
+                return { status: 200, body: { status: 'success', data: { resultType: 'vector', result } } };
             }
             m = /^sum\(changes\(process_start_time_seconds\{job="live"\}\[(\d+)s\]\)\)$/.exec(query);
             if (m) return vector(noStartSeries ? null : starts.filter((s) => s > at - Number(m[1]) * 1000 && s <= at).length);
@@ -155,6 +166,39 @@ runTests([
         assert.strictEqual(n.code, 2);
         assert.match(n.out, /no restart in the release log to measure across; nothing compared/);
         assert.strictEqual(none.promQueries.length, 0);
+    }),
+    test('a p95 past the largest histogram bucket is not measured: no exact change from two 10 s ceilings (exit 2)', async () => {
+        const host = scenario();
+        const now = host.exec.now();
+        // 90 % fast, 10 % far past the 10 s bucket: 12 s before, 60 s now. histogram_quantile says 10 s for both.
+        withProm(host, { requests: [...spread(now - 25 * H, now - H, 360, 100), ...spread(now - 25 * H, now - H, 40, 12000), ...spread(now - H, now, 270, 100), ...spread(now - H, now, 30, 60000)] });
+        const r = await host.cli('perf-window', 'live');
+        assert.strictEqual(r.code, 2, r.out);
+        assert.doesNotMatch(r.out, /change:/);
+        assert.match(r.out, /recent .*p50 100 ms {2}p95 >10000 ms {2}NOT COMPARABLE: p95 above 10000 ms, the histogram's largest bucket: not measured/);
+        const j = JSON.parse((await host.cli('perf-window', 'live', '--json')).out);
+        assert.deepStrictEqual([j.baseline.p95Ms, j.baseline.p95AboveMs, j.recent.p95Ms, j.recent.p50Ms], [null, 10000, null, 100]);
+        assert.strictEqual(j.delta, undefined);
+        // Inside the buckets (p95 at 5 s) it is measured and compared as before.
+        const ok = scenario();
+        withProm(ok, { requests: [...spread(now - 25 * H, now - H, 360, 100), ...spread(now - 25 * H, now - H, 40, 2000), ...spread(now - H, now, 270, 100), ...spread(now - H, now, 30, 5000)] });
+        const k = JSON.parse((await ok.cli('perf-window', 'live', '--json')).out);
+        assert.strictEqual(k.comparable, true);
+        assert.deepStrictEqual(k.delta, { p50Ms: 0, p95Ms: 3000 });
+    }),
+    test('after a rollback that failed, the release serving is unknown, not the release that never came up', async () => {
+        const host = scenario();
+        const now = host.exec.now();
+        release(host, [
+            { id: 'rel_old', startedAt: new Date(now - 40 * H).toISOString(), finishedAt: new Date(now - 40 * H + 60000).toISOString(), to: 'a'.repeat(40), result: 'deployed', restarted: true },
+            { id: 'rel_bad', startedAt: new Date(now - 2 * H).toISOString(), finishedAt: new Date(now - 2 * H + 60000).toISOString(), from: 'a'.repeat(40), to: 'e'.repeat(40), result: 'rollback-failed', restarted: true },
+        ]);
+        withProm(host, { requests: [...spread(now - 26 * H, now - 2 * H, 400, 100), ...spread(now - 2 * H + 60000, now, 300, 100)] });
+        const j = JSON.parse((await host.cli('perf-window', 'live', '--across-restart', '--json')).out);
+        assert.strictEqual(j.anchor.id, 'rel_bad');
+        assert.strictEqual(j.baseline.release, 'a'.repeat(40));
+        assert.strictEqual(j.recent.release, null, 'neither release came up: the report does not name one');
+        assert.match((await host.cli('perf-window', 'live', '--across-restart')).out, /recent .* release unknown/);
     }),
     test('usage: a bad method, route or duration is refused before anything is read', async () => {
         const host = scenario();
