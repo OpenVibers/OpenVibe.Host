@@ -217,4 +217,53 @@ runTests([
         assert.strictEqual(ok.code, 0, ok.out);
         assert.strictEqual(host.read(lockFile), null);
     }),
+    test('an option service add does not take (--dryrun, --dry-run=false, --env-file, --database) is refused before a write', async () => {
+        for (const argv of [['--dryrun'], ['--dry-run=false'], ['--env-file', '/etc/openvibe/live.env'], ['--database', 'ov_live'], ['--env', 'production']]) {
+            const { host, cli, provision } = setup();
+            const before = host.read('/etc/openvibe/host.json');
+            const result = await cli('service', 'add', 'bot', ...argv);
+            assert.strictEqual(result.code, 1, `${argv.join(' ')}: ${result.out}`);
+            assert.match(result.out, /nothing was done/, argv.join(' '));
+            assert.strictEqual(host.read('/etc/openvibe/host.json'), before, argv.join(' '));
+            assert.strictEqual(host.read('/etc/openvibe/bot.env'), null, argv.join(' '));
+            assert.ok(!host.calls.some((c) => c.cmd === 'git' && c.args[0] === 'clone'), argv.join(' '));
+            assert.deepStrictEqual(provision, [], argv.join(' '));
+        }
+    }),
+    test('an example entry on another database or owner is refused before the inventory, the clone and the env file, dry run too', async () => {
+        for (const db of [{ name: 'bot', engine: 'postgresql', database: 'ov_live' }, { name: 'bot', engine: 'postgresql', database: 'ov_bot', role: 'ov_live' }]) {
+            for (const dry of [true, false]) {
+                const { host, cli, provision } = setup();
+                const example = JSON.parse(host.read('/opt/ovhost-install/host.example.json'));
+                example.services.bot.databases = [db];
+                host.put('/opt/ovhost-install/host.example.json', JSON.stringify(example));
+                const before = host.read('/etc/openvibe/host.json');
+                const result = await cli('service', 'add', 'bot', ...(dry ? ['--dry-run'] : []));
+                const what = `${JSON.stringify(db)} dry=${dry}: ${result.out}`;
+                assert.strictEqual(result.code, 1, what);
+                assert.match(result.out, /add-service\.sh creates ov_bot/, what);
+                assert.doesNotMatch(result.out, /setup is incomplete/, what);
+                assert.strictEqual(host.read('/etc/openvibe/host.json'), before, what);
+                assert.strictEqual(host.read('/etc/openvibe/bot.env'), null, what);
+                assert.ok(!host.calls.some((c) => c.cmd === 'git' && c.args[0] === 'clone'), what);
+                assert.deepStrictEqual(provision, [], what);
+            }
+        }
+    }),
+    test('a service that declares no database but whose .env.example wants DATABASE_URL stops before its env file, and says so', async () => {
+        const { host, cli, provision } = setup();
+        const example = JSON.parse(host.read('/opt/ovhost-install/host.example.json'));
+        example.services.bot.databases = [];
+        host.put('/opt/ovhost-install/host.example.json', JSON.stringify(example));
+        const dry = await cli('service', 'add', 'bot', '--dry-run');
+        assert.strictEqual(dry.code, 0, dry.out);
+        assert.match(dry.out, /it would stop there, before the env file: services\.bot\.databases declares no database/);
+        const result = await cli('service', 'add', 'bot');
+        assert.strictEqual(result.code, 2, result.out);
+        assert.match(result.out, /declares no database/);
+        assert.match(result.out, /\/etc\/openvibe\/bot\.env was not written; setup is incomplete/);
+        assert.doesNotMatch(result.out, /nothing was done/);
+        assert.strictEqual(host.read('/etc/openvibe/bot.env'), null);
+        assert.deepStrictEqual(provision, []);
+    }),
 ]);
