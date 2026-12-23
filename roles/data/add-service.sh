@@ -19,10 +19,15 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 
 usage() { echo "usage: add-service.sh <service> [--env-file <path>]" >&2; exit 2; }
-[ "$(id -u)" = 0 ] || { echo "add-service.sh: run as root" >&2; exit 1; }
 SVC=${1:-}; [[ "$SVC" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || usage
 ENV_FILE=/etc/openvibe/$SVC.env
-if [ "${2:-}" = "--env-file" ]; then ENV_FILE=${3:?}; elif [ -n "${2:-}" ]; then usage; fi
+# The env file is where the output goes, never which database: an absolute path, and nothing after it. Any other
+# argument (an --env, a --database, a second service) stops here, before a role, a database or a file is written.
+if [ "${2:-}" = "--env-file" ]; then
+    [ $# -eq 3 ] && [[ "$3" == /* ]] || usage
+    ENV_FILE=$3
+elif [ $# -ne 1 ]; then usage; fi
+[ "$(id -u)" = 0 ] || { echo "add-service.sh: run as root" >&2; exit 1; }
 ID=${SVC//-/_}; UP=$(echo "$ID" | tr a-z A-Z)
 DB=ov_$ID; OWNER=ov_$ID; APP=ov_${ID}_app; VUSER=ov_svc_$ID; PREFIX="ov:$SVC:"
 

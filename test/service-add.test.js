@@ -66,7 +66,7 @@ runTests([
         assert.match(env, /^PORT=4630$/m);
         assert.match(env, /^BASE_URL=https:\/\/openvibe\.bot$/m);
         assert.match(env, new RegExp(SECRET));
-        assert.deepStrictEqual(provision.map((r) => r.args), [['bot']]);
+        assert.deepStrictEqual(provision.map((r) => r.args), [['bot', '--env-file', '/etc/openvibe/bot.env']]);
         assert.strictEqual(provision[0].opts.privileged, true);
         assert.ok(host.calls.some((c) => c.cmd === 'git' && c.args[0] === 'clone' && c.as === 'ubuntu'));
         const r = JSON.parse(result.out);
