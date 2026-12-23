@@ -369,8 +369,9 @@ Reporting a vulnerability: [SECURITY.md](SECURITY.md). Stage B's threat review (
   else. `sudo ovhost access-gate` checks that setup and changes nothing. Exit 0 means installed and restricted; it also
   lists the commands the gate lets through. Exit 2 means either nothing is installed (the broker still uses the owner's
   ssh login) or the setup is loose: a key without the forced command (or with a second one), `pty` or forwarding turned
-  back on, any other key option that does not narrow it (`cert-authority`, `tunnel=`, …) or a line that is not a key,
-  sudo beyond ovhost (by name, uid, any of the user's groups, `ALL` anywhere in a user list or `User_Alias`, quoted or
+  back on (options are read as sshd reads them, so a `\"` inside a quoted value does not hide one), any other key
+  option that does not narrow it (`cert-authority`, `tunnel=`, …) or a line that is not a key,
+  sudo beyond ovhost (by name, uid, any of the user's groups (ids compared as numbers: `#01001` is uid 1001, a passwd uid `00` is root), `ALL` anywhere in a user list or `User_Alias`, quoted or
   backslash- or `\xNN`-escaped as sudoers allows, in any case as sudo's default `case_insensitive_user`/`_group` match, or in a file `/etc/sudoers` includes), a `Defaults` line (global, or
   bound to hosts, commands, runas users or `ALL`) that keeps a variable other than locale and display ones in ovhost's
   environment (`env_keep`/`env_check`), sets `setenv`, `env_file` or `group_plugin`, or turns `env_reset` off, or a `secure_path` with a relative entry or a directory (or one above it) others can write — ovhost's `env node`, `systemctl` and `git` are found there as root —, a grant sudo never reads (no `/etc/sudoers`, a file it does not include, or a name with

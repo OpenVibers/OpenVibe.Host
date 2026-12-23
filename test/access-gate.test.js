@@ -620,6 +620,66 @@ runTests([
         await loose(host, /\/home must be root's and writable by root only \(owner ubuntu, mode 755\)/);
     }),
 
+    test('a uid or gid written with leading zeros or a sign is the same id: sudo and the C library read them as numbers', async () => {
+        // sudo reads `#01001`, `#+1001` and `%#01001` as 1001 (sudo_strtoid), so each gives ovbroker (uid and gid 1001) the line.
+        for (const [line, as] of [
+            ['#01001 ALL=(ALL) NOPASSWD: ALL', '#01001'],
+            ['#0001001 ALL=(ALL) NOPASSWD: ALL', '#0001001'],
+            ['\\#+1001 ALL=(ALL) NOPASSWD: ALL', '#\\+1001'],
+            ['%#01001 ALL=(ALL) NOPASSWD: ALL', '%#01001'],
+            ['"# 1001" ALL=(ALL) NOPASSWD: ALL', '# 1001'],
+        ]) {
+            const host = installed();
+            host.put('/etc/sudoers.d/by-id', `${line}\n`, { mode: 0o440 });
+            await loose(host, new RegExp(`by-id gives ovbroker \\(as ${as}\\) more than \\/usr\\/local\\/bin\\/ovhost`));
+        }
+        let host = installed();
+        host.put('/etc/sudoers.d/by-id', 'User_Alias BROKER = #001001\nBROKER ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /by-id gives ovbroker \(as #001001\) more than/);
+        // In /etc/passwd and /etc/group too: a uid of 00 is root, and a group whose gid is 01001 is ovbroker's primary group.
+        host = installed();
+        host.put('/etc/passwd', 'root:x:0:0:root:/root:/bin/bash\novbroker:x:00:1001::/home/ovbroker:/bin/bash\n');
+        await loose(host, /ovbroker has uid 0 \(root\)/);
+        host = installed();
+        host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu\novagents:x:01001:\n');
+        host.put('/etc/sudoers.d/agents', '%ovagents ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /agents gives ovbroker \(as %ovagents\) more than/);
+        host = installed();
+        host.put('/etc/passwd', 'root:x:0:0:root:/root:/bin/bash\novbroker:x:1001:01001::/home/ovbroker:/bin/bash\n');
+        host.put('/etc/sudoers.d/agents', '%#1001 ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /agents gives ovbroker \(as %#1001\) more than/);
+        // Another id, however it is written, still names someone else; an id sudo does not read (-1) names no one.
+        for (const line of ['#01000 ALL=(ALL:ALL) ALL', '#10010 ALL=(ALL:ALL) ALL', '%#0027 ALL=(ALL:ALL) ALL', '#-1 ALL=(ALL:ALL) ALL']) {
+            host = installed();
+            host.put('/etc/sudoers.d/other', `${line}\n`, { mode: 0o440 });
+            const r = await host.cli('access-gate');
+            assert.strictEqual(r.code, 0, `${line}\n${r.out}`);
+        }
+    }),
+
+    test('a key option hidden behind an escaped quote is read as sshd reads it: \\" does not end a value', async () => {
+        // sshd (opt_dequote) reads from="*,x\"" as one value and the pty, port-forwarding after it as options that undo
+        // restrict; the environment="X=\"" after them closes the quote a naive splitter would have left open.
+        let host = installed();
+        host.put('/home/ovbroker/.ssh/authorized_keys', `restrict,from="*,x\\"",port-forwarding,pty,environment="X=\\"",command="/usr/local/bin/ovx-gate" ssh-ed25519 ${KEY} x\n`, { mode: 0o600, owner: 'ovbroker' });
+        await loose(host, /key 1 re-opens port-forwarding, pty, environment/);
+        // An escaped quote in command= makes it another command, not the gate.
+        host = installed();
+        host.put('/home/ovbroker/.ssh/authorized_keys', `restrict,command="/usr/local/bin/ovx-gate\\"" ssh-ed25519 ${KEY} x\n`, { mode: 0o600, owner: 'ovbroker' });
+        await loose(host, /key 1 is not forced to \/usr\/local\/bin\/ovx-gate/);
+        // Options sshd itself refuses are not guessed at.
+        for (const opts of [`${FORCED},from=10.0.0.1`, `${FORCED},from="10.0.0.1`, `${FORCED}"x"`, `${FORCED},`, `"restrict",${FORCED}`]) {
+            host = installed();
+            host.put('/home/ovbroker/.ssh/authorized_keys', `${opts} ssh-ed25519 ${KEY} x\n`, { mode: 0o600, owner: 'ovbroker' });
+            await loose(host, /key 1 has options this check cannot read as sshd does/);
+        }
+        // An escaped quote inside a narrowing value is fine.
+        host = installed();
+        host.put('/home/ovbroker/.ssh/authorized_keys', `from="10.0.0.1,x\\"y",${FORCED} ssh-ed25519 ${KEY} x\n`, { mode: 0o600, owner: 'ovbroker' });
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
+    }),
+
     test('it needs root, takes no service, and runs without an inventory', async () => {
         const host = createFakeHost({ root: false, user: 'ubuntu' });
         const lines = [];
