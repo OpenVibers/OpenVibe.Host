@@ -11,7 +11,8 @@ const { decide, queryUrl, rulesUrl, QUERIES } = require('../lib/headroom');
 const PROM = 'http://127.0.0.1:9090';
 const JOBS = ['events', 'live', 'media', 'tools']; // the scenario inventory's services with a port
 const vec = (rows, extra = {}) => ({ status: 200, body: { status: 'success', data: { resultType: 'vector', result: rows }, ...extra } });
-const one = (v, metric = {}) => ({ metric, value: [1766400000, v] });
+const NOW_S = scenario().exec.now() / 1000; // an instant query's samples carry its evaluation time: now
+const one = (v, metric = {}, at = NOW_S) => ({ metric, value: [at, v] });
 const num = (v) => (typeof v === 'number' ? String(v) : v); // a sample is a string in Prometheus; tests may pass null/''/'NaN'
 
 const goodRule = (name, over = {}) => ({ name, type: 'alerting', health: 'ok', state: 'inactive', lastError: '', lastEvaluation: null, ...over });
@@ -20,8 +21,9 @@ const goodRule = (name, over = {}) => ({ name, type: 'alerting', health: 'ok', s
  * A host whose Prometheus answers each call. disk/cpu: a number, null (empty vector), a raw sample, or 'down'.
  * loop: [[job, sample]...]. up: [[job, 0|1]...]. rules: an array of rule objects, or 'down'. warn: query -> warnings.
  */
-function withPrometheus({ disk = 0.30, cpu = 0.40, loop = JOBS.map((j, i) => [j, [0.05, 0.12, 0.03, 0.04][i]]), alerts = [], up = null, rules = null, warn = {}, diskRows = null } = {}) {
+function withPrometheus({ stamp = NOW_S, disk = 0.30, cpu = 0.40, loop = JOBS.map((j, i) => [j, [0.05, 0.12, 0.03, 0.04][i]]), alerts = [], up = null, rules = null, warn = {}, diskRows = null } = {}) {
     const host = scenario();
+    const one = (v, metric = {}) => ({ metric, value: [stamp, v] });
     const iso = new Date(host.exec.now() - 30000).toISOString();
     const set = (q, rows) => host.http.set(queryUrl(PROM, q), () => (rows === 'down' ? { status: 503, body: 'down' } : vec(rows, warn[q] ? { warnings: warn[q] } : {})));
     set(QUERIES.diskFree, disk === 'down' ? 'down' : diskRows || (disk === null ? [] : [one(num(disk))]));
@@ -170,6 +172,35 @@ runTests([
         assert.strictEqual(code, 1);
         assert.deepStrictEqual(r.decision.batch.reasons, ['DiskAlmostFull is firing']);
         assert.deepStrictEqual(r.decision.storage, { action: 'offload', reason: 'DiskAlmostFull is firing' });
+    }),
+    // Evidence freshness: an answer that describes another moment, a rule whose condition holds now, a job reported twice.
+    test('samples stamped more than two minutes from now are no readings: batch defers', async () => {
+        for (const off of [-3600, -86400, 600]) {
+            const { code, r } = await run(withPrometheus({ stamp: NOW_S + off }));
+            assert.strictEqual(code, 1, `offset ${off} s`);
+            assert.strictEqual(r.decision.batch.action, 'defer');
+            assert.strictEqual(r.measurements.diskFree, null);
+            assert.strictEqual(r.measurements.cpuBusy, null);
+            assert.ok(r.decision.batch.reasons.includes('no usable event-loop reading for events, live, media, tools'), JSON.stringify(r.decision.batch.reasons));
+            assert.deepStrictEqual(r.decision.storage, { action: 'unknown', reason: 'no disk reading' });
+        }
+        const near = await run(withPrometheus({ stamp: NOW_S - 90 }));
+        assert.strictEqual(near.code, 0, 'a sample 90 s old is still current');
+    }),
+    test('a required rule that is pending (its condition holds now) defers batch work', async () => {
+        const { code, r } = await run(withPrometheus({ rules: [goodRule('DiskAlmostFull'), goodRule('MemoryLow', { state: 'pending' })] }));
+        assert.strictEqual(code, 1);
+        assert.deepStrictEqual(r.decision.batch.reasons, ['MemoryLow is pending (its condition holds now)']);
+        assert.strictEqual(r.decision.storage.action, 'keep', 'a pending memory rule moves no media');
+        assert.strictEqual(r.decision.interactive.action, 'serve');
+    }),
+    test('a job reported twice is no reading: one row cannot hide a slow loop or a down target', async () => {
+        const loop = await run(withPrometheus({ loop: [['events', 0.04], ['live', 2.0], ['live', 0.01], ['media', 0.02], ['tools', 0.03]] }));
+        assert.strictEqual(loop.code, 1);
+        assert.deepStrictEqual(loop.r.decision.batch.reasons, ['no usable event-loop reading for live']);
+        const up = await run(withPrometheus({ up: [['node', 1], ['events', 1], ['live', 0], ['live', 1], ['media', 1], ['tools', 1]] }));
+        assert.strictEqual(up.code, 1);
+        assert.deepStrictEqual(up.r.decision.batch.reasons, ['target not up: live']);
     }),
     test('decide: unverified rules or services are never headroom', () => {
         assert.deepStrictEqual(decide({ ...goodReadings(), rules: null }).batch, { action: 'defer', reasons: ['alert rules unknown'] });
