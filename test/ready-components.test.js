@@ -74,7 +74,7 @@ runTests([
     test('no answer, a plain 2xx, a broken body or another service\'s answer gives no components', async () => {
         const nowMs = Date.parse('2026-12-23T09:00:00.000Z');
         const good = { service: 'live', status: 'ready', checked_at: '2026-12-23T08:59:59.000Z', checks: { db: check('2026-12-23T08:59:59.000Z') } };
-        const none = (probe) => assert.deepStrictEqual(readyComponents(probe, { nowMs, service: 'live' }), { components: [], omitted: 0 }, JSON.stringify(probe));
+        const none = (probe) => { const r = readyComponents(probe, { nowMs, service: 'live' }); assert.deepStrictEqual([r.components, r.omitted], [[], 0], JSON.stringify(probe)); };
         none({ ok: false, status: 0, error: 'ECONNREFUSED' });
         none({ ok: true, status: 200, body: 'OK' });
         none({ ok: true, status: 200, body: '{"service":"live","checks":{"db":' });
@@ -100,5 +100,36 @@ runTests([
         const gone = await host.cli('status', 'live', '--checks');
         assert.match(gone.out, /^live +[0-9a-f]{12} NOT READY/m);
         assert.match(gone.out, /^ {2}no answer, so no checks to show$/m, 'no answer is not an answer with no checks');
+    }),
+
+    test('an answer whose checks cannot be read is never shown as one that named none, and its own lists keep a component from green', async () => {
+        const host = scenario();
+        const now = host.exec.now();
+        const at = new Date(now - 2000).toISOString();
+        const lines = async () => (await host.cli('status', 'live', '--checks')).out.split('\n').filter((l) => l.startsWith('  ')).map((l) => l.trim().replace(/ +/g, ' '));
+        // Cut off (as a 200 and as a 503), no service named, `checks` not a map: unreadable, not "no named checks".
+        for (const [status, body, why] of [
+            [200, '{"ready":true,"service":"live","checks":{"db":', 'body'],
+            [503, '{"ready":false,"service":"live","checks":{"db":', 'body'],
+            [200, { ready: true, status: 'ready', checked_at: at, checks: { db: check(at) } }, 'service'],
+            [200, { ready: true, service: 'live', status: 'ready', checked_at: at, checks: [check(at)] }, 'checks'],
+        ]) {
+            host.http.set(LIVE, () => ({ status, body }));
+            assert.deepStrictEqual(await lines(), [`its answer could not be read (${why}), so no checks to show`], `${status} ${JSON.stringify(body)}`);
+            const [row] = JSON.parse((await host.cli('status', 'live', '--json')).out);
+            assert.deepStrictEqual([row.ready.components, row.ready.componentsUnread], [[], why]);
+        }
+        // A readable answer that names no checks still says so.
+        host.http.set(LIVE, () => ({ status: 200, body: { ready: true, service: 'live', status: 'degraded', checked_at: at, failed: [], degraded: [], skipped: [], checks: {} } }));
+        assert.deepStrictEqual(await lines(), ['no named checks in its answer']);
+
+        // The service's own failed/degraded/skipped lists name a component whose entry says ok: the row reads them,
+        // so the component under it is not shown healthy beside "NOT READY (503: db)".
+        host.http.set(LIVE, () => ({ status: 503, body: { ready: false, service: 'live', status: 'not_ready', checked_at: at, failed: ['db'], degraded: ['search'], skipped: ['mail'], checks: {
+            db: check(at), search: check(at, false), mail: check(at, false), feed: check(at),
+        } } }));
+        const out = (await host.cli('status', 'live', '--checks')).out;
+        assert.match(out, /^live +[0-9a-f]{12} NOT READY \(503: db\) /m);
+        assert.deepStrictEqual(await lines(), [`db unavailable ${at}`, `feed healthy ${at}`, `mail skipped ${at} optional`, `search degraded ${at} optional`]);
     }),
 ]);

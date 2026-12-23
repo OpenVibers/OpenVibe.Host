@@ -130,12 +130,16 @@ says nothing about any other service.
 | `skipped` | an optional check that checked nothing |
 | `unverified` | status `ok` with no usable time (`no time`): it proves nothing |
 
-`optional` follows a check marked `required: false`. A component's word is its own: the service's word on
+`optional` follows a check marked `required: false`. The answer's own `failed`, `degraded` and `skipped` lists
+count too, as they do for the service's row: a component one of them names is never shown `healthy`, whatever its
+check entry says. A component's word is its own: the service's word on
 the row above is unchanged, and a bad component of one service says nothing about any other service or the
 host. A service with no answer shows `no answer, so no checks to show`, one that answered as another service
-shows none of that answer's checks, and a plain 2xx shows `no named checks in its answer`. `--json` always
-carries the same list as `ready.components` (`name`, `state`, `required`, `checkedAt`) and
-`ready.componentsOmitted`. Without `--checks` the table is one row per service, as before.
+shows none of that answer's checks, one whose checks cannot be read (a cut-off or broken body, no `service`, or a
+`checks` that is not a map) shows `its answer could not be read (body|service|checks)`, and a plain 2xx shows
+`no named checks in its answer`. `--json` always
+carries the same list as `ready.components` (`name`, `state`, `required`, `checkedAt`),
+`ready.componentsOmitted` and `ready.componentsUnread` (`body`, `service`, `checks` or null). Without `--checks` the table is one row per service, as before.
 
 ## What it cannot see
 
