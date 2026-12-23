@@ -72,6 +72,9 @@ runTests([
         assert.deepStrictEqual(st({ db, media: check(ago(1), false) }), none, 'listed, but its check passed');
         assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'skipped') }), none, 'listed, but its optional check was skipped');
         assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'fail') }, { status: 'ready', degraded: [] }), none, 'its check failed, but the list leaves it out');
+        assert.deepStrictEqual(st({ db, media: { required: false, checked_at: ago(1) } }), none, 'listed and fresh, but its check states no status');
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'fail') }, { degraded: undefined }), none, 'its check failed, but the body has no degraded list');
+        assert.deepStrictEqual(st({ db, cache: { status: 'skipped', checked_at: ago(1) } }, { degraded: ['cache'], skipped: ['cache'] }), none, 'listed and skipped, but not stated required');
 
         // ovhost status shows the same, read at the time the answer completed.
         const host = scenario();

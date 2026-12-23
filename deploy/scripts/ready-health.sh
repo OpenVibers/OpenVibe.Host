@@ -162,7 +162,8 @@ done < "$TMP/probes"
 # service asked (another service's answer is wrong_service and none of its checks are this one's), fresh
 # (an old answer is stale, not degraded now) and complete (evidence that cannot be checked, or a body cut at
 # BODY_MAX, is unverified), at the time the answer completed. A check is named only with its own fresh entry
-# in `checks` that agrees with the `degraded` list; stale, missing or contradictory evidence names none.
+# in `checks` that states it (required:false and fail, or required:true and skipped) and that the `degraded`
+# list names; stale, missing or contradictory evidence names none.
 # A 2xx that reads ready, and a plain 2xx (no readiness JSON), write nothing here;
 # a non-2xx writes only wrong_service, since 0 already says not ready. Only a 2xx that reads degraded writes
 # openvibe_service_degraded, for the check names it gives (the shared pattern, at most 20). None of this

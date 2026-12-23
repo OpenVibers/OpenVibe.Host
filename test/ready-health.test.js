@@ -441,6 +441,10 @@ runTests([
             noentry: readyBody('noentry', fresh, { degraded: ['media'], checks: { db } }),
             saysok: readyBody('saysok', fresh, { degraded: ['media'], checks: { db, media: { status: 'ok', required: false } } }),
             unlisted: readyBody('unlisted', fresh, { checks: { db, media: failedMedia } }),
+            // Listed, fresh, optional, but the check states no status: no evidence that it failed.
+            nostatus: readyBody('nostatus', fresh, { degraded: ['media'], checks: { db, media: { required: false } } }),
+            // Its check failed explicitly and freshly, but the body has no `degraded` list to agree with it.
+            nolist: { ...readyBody('nolist', fresh, { degraded: ['media'], checks: { db, media: failedMedia } }), degraded: undefined },
             edge: readyBody('edge', iso(T0 - 898e3), { degraded: ['media'], checks: { db, media: failedMedia } }),
         };
         const servers = {};
@@ -462,13 +466,17 @@ runTests([
         for (const s of Object.values(servers)) s.close();
         assert.strictEqual(r.status, 0, r.stderr);
         const lines = r.stdout.trim().split('\n');
-        assert.strictEqual(lines.filter((l) => /^openvibe_service_ready\{.*\} 1$/.test(l)).length, 7, 'every 2xx is still ready 1');
+        assert.strictEqual(lines.filter((l) => /^openvibe_service_ready\{.*\} 1$/.test(l)).length, 9, 'every 2xx is still ready 1');
         assert.deepStrictEqual(lines.filter((l) => l.startsWith('openvibe_service_ready_state') || l.startsWith('openvibe_service_degraded')), [
             'openvibe_service_ready_state{service="current",state="degraded"} 1',
             'openvibe_service_degraded{service="current",check="media"} 1',
             'openvibe_service_ready_state{service="edge",state="stale"} 1',
             'openvibe_service_ready_state{service="noentry",state="degraded"} 1',
             'openvibe_service_degraded{service="noentry",check="_unverified"} 1',
+            'openvibe_service_ready_state{service="nolist",state="degraded"} 1',
+            'openvibe_service_degraded{service="nolist",check="_unverified"} 1',
+            'openvibe_service_ready_state{service="nostatus",state="degraded"} 1',
+            'openvibe_service_degraded{service="nostatus",check="_unverified"} 1',
             'openvibe_service_ready_state{service="notime",state="degraded"} 1',
             'openvibe_service_degraded{service="notime",check="_unverified"} 1',
             'openvibe_service_ready_state{service="saysok",state="degraded"} 1',
