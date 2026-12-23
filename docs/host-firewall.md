@@ -49,3 +49,15 @@ sudo ufw allow 25/tcp
 
 Do **not** add 587 or 465. If `sudo ss -ltnp | grep -E ':(587|465|993|995|4190)\b'` names Stalwart,
 stop it and re-apply `deploy/stalwart/apply.js` before opening anything.
+
+## The inventory's `firewall` block and `ovhost validate host`
+
+[host.example.json](../host.example.json) carries a `firewall` block as the model: `management` (the ports a
+policy must keep open, 22/tcp), `verify` (the approved outside TCP probe: `argv[0]` runs here and has a machine you
+control elsewhere open a plain TCP connection to the public address and port; exit 0 reached, 1 refused, anything
+else no answer), `confirmSeconds`, and `recovery` (the provider's out-of-band console). ovhost ships no probe.
+
+`sudo ovhost validate host` reads that block and runs nothing. It warns, without failing, when the probe file is
+missing or not executable, when no probe is declared, or when no recovery path is named. Without a block it only
+says so. Putting a `firewall` block into production's `/etc/openvibe/host.json`, and switching a firewall on, stay
+the owner's decision.
