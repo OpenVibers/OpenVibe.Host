@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { scenario, test, runTests } = require('./helpers');
-const { readyState: rawReadyState, readyLabel, STALE_SECONDS, SKEW_SECONDS } = require('../lib/ready-state');
+const { readyState: rawReadyState, readyLabel, syntheticLine, STALE_SECONDS, SKEW_SECONDS } = require('../lib/ready-state');
 const { normalise } = require('../lib/inventory');
 const { status } = require('../lib/commands/status');
 
@@ -18,7 +18,7 @@ const check = (at, required = true, status = 'ok') => ({ status, required, check
 runTests([
     test('healthy, optional degraded, stale, not ready and unreachable answers each get their own state', () => {
         const healthy = readyState(ok({ ready: true, status: 'ready', checked_at: ago(1), failed: [], degraded: [], skipped: [], checks: { db: check(ago(1)) } }), { nowMs: NOW });
-        assert.deepStrictEqual(healthy, { state: 'ready', checkedAt: ago(1), failed: [], degraded: [], skipped: [], stale: [], unverified: [], answeredAs: null });
+        assert.deepStrictEqual(healthy, { state: 'ready', checkedAt: ago(1), failed: [], degraded: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: null });
 
         const degraded = readyState(ok({ status: 'degraded', checked_at: ago(1), degraded: ['media'], skipped: [], checks: { db: check(ago(1)), media: check(ago(1), false, 'fail') } }), { nowMs: NOW });
         assert.strictEqual(degraded.state, 'degraded');
@@ -50,7 +50,7 @@ runTests([
         assert.strictEqual(readyState({ ok: true, status: 200, body: 'OK' }, { nowMs: NOW }).state, 'ready');
         assert.strictEqual(readyState({ ok: true, status: 204, body: '' }, { nowMs: NOW }).state, 'ready');
         const odd = readyState(ok({ status: 'degraded', checked_at: ago(1), degraded: ['media', '<script>', 'x y', 7], error: 'postgres://u:p@db', checks: { db: check(ago(1)) } }), { nowMs: NOW });
-        assert.deepStrictEqual(odd, { state: 'degraded', checkedAt: ago(1), failed: [], degraded: ['media'], skipped: [], stale: [], unverified: [], answeredAs: null });
+        assert.deepStrictEqual(odd, { state: 'degraded', checkedAt: ago(1), failed: [], degraded: ['media'], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: null });
         const badCheck = readyState(ok({ status: 'ready', checked_at: ago(1), checks: { db: check(ago(1)), 'Bad Name': check(ago(99999)) } }), { nowMs: NOW });
         assert.deepStrictEqual([badCheck.state, badCheck.unverified, readyLabel(badCheck)], ['unverified', ['checks'], 'UNVERIFIED(checks)']);
     }),
@@ -137,7 +137,7 @@ runTests([
     test('point 1: a structured answer is bound to the service asked; another service never supplies its readiness or failures', () => {
         const chatHealthy = { ok: true, status: 200, body: JSON.stringify({ ready: true, service: 'chat', status: 'ready', checked_at: ago(1), failed: [], degraded: [], skipped: [], checks: { db: check(ago(1)) } }) };
         const asLive = rawReadyState(chatHealthy, { nowMs: NOW, service: 'live' });
-        assert.deepStrictEqual(asLive, { state: 'wrong_service', checkedAt: null, failed: [], degraded: [], skipped: [], stale: [], unverified: [], answeredAs: 'chat' });
+        assert.deepStrictEqual(asLive, { state: 'wrong_service', checkedAt: null, failed: [], degraded: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: 'chat' });
         assert.strictEqual(readyLabel(asLive), 'NOT READY (answered as chat)');
         // The same answer is the asking service's own when the ids match.
         assert.strictEqual(rawReadyState(chatHealthy, { nowMs: NOW, service: 'chat' }).state, 'ready');
@@ -249,7 +249,7 @@ runTests([
         const asked = computer.ready.service || 'computer';
         const health = (body) => rawReadyState({ ok: true, status: 200, body: JSON.stringify(body) }, { nowMs: NOW, service: asked });
         const legacy = health({ status: 'ok', service: 'openvibe-computer', version: '0.9.0' });
-        assert.deepStrictEqual(legacy, { state: 'ready', checkedAt: null, failed: [], degraded: [], skipped: [], stale: [], unverified: [], answeredAs: null });
+        assert.deepStrictEqual(legacy, { state: 'ready', checkedAt: null, failed: [], degraded: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: null });
         assert.strictEqual(readyLabel(legacy), 'ready');
         assert.strictEqual(health({ status: 'ok', service: 'computer' }).state, 'ready');
         assert.strictEqual(health({ status: 'degraded', service: 'openvibe-computer' }).state, 'wrong_service', 'a readiness status under a legacy name is not Computer\'s readiness');
@@ -436,5 +436,64 @@ runTests([
         const by = Object.fromEntries(rows.map((row) => [row.service, row.ready]));
         assert.deepStrictEqual([by.live.ok, by.live.state, by.live.checkedAt, by.live.unverified], [false, 'unverified', null, ['checked_at']]);
         assert.deepStrictEqual([by.events.state, by.events.checkedAt], ['degraded', '2026-03-03T11:59:59.000Z']);
+    }),
+    test('a synthetic (demo/QA) check is listed apart and never counts toward ready, degraded or not ready', () => {
+        const demo = (at, status = 'ok', required = false) => ({ ...check(at, required, status), synthetic: true });
+        const st = (body, probe = ok) => readyState(probe({ ready: true, status: 'ready', checked_at: ago(1), failed: [], degraded: [], skipped: [], ...body }), { nowMs: NOW });
+        // The shared library's answer when an optional demo check fails: status degraded, degraded: [demo_seed].
+        const failing = st({ status: 'degraded', degraded: ['demo_seed'], checks: { db: check(ago(1)), demo_seed: demo(ago(2), 'fail') } });
+        assert.deepStrictEqual([failing.state, failing.degraded, failing.failed], ['ready', [], []], 'a failing demo check does not degrade');
+        assert.deepStrictEqual(failing.synthetic, [{ name: 'demo_seed', status: 'fail', checkedAt: ago(2) }]);
+        assert.strictEqual(readyLabel(failing), 'ready');
+        assert.strictEqual(syntheticLine(failing), `demo/QA, not counted: demo_seed fail at ${ago(2)}`);
+        // Never toward ready: a passing demo check is not the check that passed.
+        const onlyDemo = st({ checks: { routing_proof: demo(ago(1)) } });
+        assert.deepStrictEqual([onlyDemo.state, readyLabel(onlyDemo)], ['degraded', 'degraded(unverified)']);
+        const withRealSkip = st({ status: 'degraded', degraded: ['db'], skipped: ['db', 'routing_proof'], checks: { db: check(ago(1), true, 'skipped'), routing_proof: demo(ago(1)) } });
+        assert.deepStrictEqual([withRealSkip.state, withRealSkip.degraded, withRealSkip.skipped], ['degraded', ['db'], ['db']]);
+        // Never toward not ready, stale or unverified on a 2xx: a required demo check that failed, has no time, or is old.
+        const reqFail = st({ ready: false, status: 'not_ready', failed: ['demo_seed'], checks: { db: check(ago(1)), demo_seed: demo(ago(1), 'fail', true) } });
+        assert.strictEqual(reqFail.state, 'not_ready', 'a 2xx that itself says not ready stays not ready');
+        const reqFailListed = st({ failed: ['demo_seed'], checks: { db: check(ago(1)), demo_seed: demo(ago(1), 'fail', true) } });
+        assert.deepStrictEqual([reqFailListed.state, reqFailListed.failed], ['ready', []]);
+        const noTime = st({ checks: { db: check(ago(1)), demo_seed: demo(undefined, 'ok', true) } });
+        assert.deepStrictEqual([noTime.state, noTime.unverified, noTime.synthetic[0].checkedAt], ['ready', [], null]);
+        assert.strictEqual(syntheticLine(noTime), 'demo/QA, not counted: demo_seed ok (no time)');
+        const old = st({ checks: { db: check(ago(1)), demo_seed: demo(ago(STALE_SECONDS + 5), 'ok', true) } });
+        assert.deepStrictEqual([old.state, old.stale], ['ready', []]);
+        // A real degraded check still degrades, named alone.
+        const both = st({ status: 'degraded', degraded: ['media', 'demo_seed'], checks: { db: check(ago(1)), media: check(ago(1), false, 'fail'), demo_seed: demo(ago(1), 'fail') } });
+        assert.deepStrictEqual([both.state, readyLabel(both)], ['degraded', 'degraded(media)']);
+        // A degraded status with no named reason stays degraded; an unnamed `degraded` entry too.
+        assert.strictEqual(st({ status: 'degraded', checks: { db: check(ago(1)), demo_seed: demo(ago(1), 'fail') } }).state, 'degraded');
+        assert.strictEqual(st({ status: 'degraded', degraded: ['demo_seed', 7], checks: { db: check(ago(1)), demo_seed: demo(ago(1), 'fail') } }).state, 'degraded');
+        // The service's own 503 stays not ready (deploys read the same status); the demo name is not shown as the failure.
+        const down = st({ ready: false, status: 'not_ready', failed: ['demo_seed'], checks: { db: check(ago(1)), demo_seed: demo(ago(1), 'fail', true) } },
+            (body) => ({ ok: false, status: 503, body: JSON.stringify({ service: 'live', ...body }) }));
+        assert.deepStrictEqual([down.state, down.failed, down.synthetic.map((c) => c.name), readyLabel({ ...down, status: 503 })], ['not_ready', [], ['demo_seed'], 'NOT READY (503)']);
+        // A `synthetic` that is not a boolean is a malformed check; `synthetic: false` is an ordinary check.
+        assert.deepStrictEqual([st({ checks: { db: check(ago(1)), demo_seed: { ...demo(ago(1)), synthetic: 'yes' } } }).state], ['unverified']);
+        const plain = st({ status: 'degraded', degraded: ['feed'], checks: { db: check(ago(1)), feed: { ...check(ago(1), false, 'fail'), synthetic: false } } });
+        assert.deepStrictEqual([plain.state, plain.synthetic, syntheticLine(plain)], ['degraded', [], null]);
+        // Another service's demo checks are never this one's.
+        const other = readyState({ ok: true, status: 200, body: JSON.stringify({ service: 'events', status: 'ready', checked_at: ago(1), checks: { demo_seed: demo(ago(1)) } }) }, { nowMs: NOW });
+        assert.deepStrictEqual([other.state, other.synthetic], ['wrong_service', []]);
+    }),
+
+    test('ovhost status shows demo/QA checks on their own line and the service ready without them', async () => {
+        const host = scenario();
+        host.advance(NOW - host.exec.now());
+        const body = (service, over) => ({ ready: true, service, status: 'ready', checked_at: ago(1), failed: [], degraded: [], skipped: [], checks: { db: check(ago(1)) }, ...over });
+        host.http.set('http://127.0.0.1:3000/api/ready', () => ({ status: 200, body: body('live', { status: 'degraded', degraded: ['demo_seed'], checks: { db: check(ago(1)), demo_seed: { ...check(ago(3), false, 'fail'), synthetic: true } } }) }));
+        host.http.set('http://127.0.0.1:4300/api/ready', () => ({ status: 200, body: body('events', { checks: { routing_proof: { ...check(ago(1)), synthetic: true } } }) }));
+        const text = await host.cli('status');
+        assert.strictEqual(text.code, 0, text.out);
+        assert.match(text.out, new RegExp(`^live +[0-9a-f]{12} ready .*\n {11}demo/QA, not counted: demo_seed fail at ${ago(3).replace(/\./g, '\\.')}$`, 'm'));
+        assert.match(text.out, /^events +[0-9a-f]{12} degraded\(unverified\) .*\n {11}demo\/QA, not counted: routing_proof ok at /m);
+        assert.doesNotMatch(text.out, /^media .*\n.*demo\/QA/m, 'a service without demo checks gets no demo line');
+        const rows = JSON.parse((await host.cli('status', 'live', 'events', '--json')).out);
+        const by = Object.fromEntries(rows.map((row) => [row.service, row.ready]));
+        assert.deepStrictEqual([by.live.ok, by.live.state, by.live.degraded, by.live.synthetic], [true, 'ready', [], [{ name: 'demo_seed', status: 'fail', checkedAt: ago(3) }]]);
+        assert.deepStrictEqual([by.events.ok, by.events.state], [true, 'degraded']);
     }),
 ]);
