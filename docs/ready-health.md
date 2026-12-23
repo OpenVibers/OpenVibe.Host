@@ -16,7 +16,7 @@ textfile collector in one rename:
 | a service with no `ready.url` | nothing declared to judge | no line |
 | 2xx whose body is this service's own, fresh `openvibe-shared/ready` answer and reads degraded | ready, but a failed optional check or a skipped required one | `openvibe_service_ready{…} 1`, `openvibe_service_ready_state{service="<id>",state="degraded"} 1` and `openvibe_service_degraded{service="<id>",check="<name>"} 1` for each |
 | the same with no check name to give | ready, but no check really passed | `openvibe_service_degraded{service="<id>",check="_unverified"} 1` |
-| the same, but a check's own evidence is stale, missing or contradicts the list (its entry in `checks` is old, has no ISO time, is absent, passed, has no status or no `required`, or failed without being listed, or the body has no `degraded` list) | still degraded, but that check is not known to be degraded now | `state="degraded"` and `check="_unverified"` instead of its name |
+| the same, but a check's own evidence is stale, missing or contradicts the list (its entry in `checks` is old, has no ISO time, is absent, passed, has no status or no `required`, or failed without being listed, or the body has no `degraded` list) | still degraded, but that check is not known to be degraded now | `state="degraded"` and `check="_unverified"` instead of its name, beside any check that is named |
 | 2xx whose body names another service (or not the entry's `ready.service`) | another service answered this URL | `openvibe_service_ready{…} 1` and `openvibe_service_ready_state{…,state="wrong_service"} 1`; none of its checks |
 | non-2xx whose body names another service | the same, and not ready | `openvibe_service_ready{…} 0` and `state="wrong_service"` |
 | 2xx whose answer or a required check is old (or ahead of the clock) | stale evidence, not today's degraded | `state="stale"`; no check names |
@@ -45,7 +45,9 @@ operator agree on what is stale. A check is named only when its own entry in `ch
 it is degraded (`required: false` with status `fail`, or `required: true` with status `skipped`, as
 openvibe-shared/ready writes them) at its own fresh ISO `checked_at`, and the body's `degraded` list names
 it too. A missing status, a missing `required` or a missing `degraded` list is no evidence: the service
-still reads degraded, with no check named (`check="_unverified"`).
+still reads degraded, and that check is not named: `check="_unverified"` is written instead, also when
+another check of the same body is named (media current and cache stale gives `check="media"` and
+`check="_unverified"`).
 
 Every completed run also writes `openvibe_service_ready_last_run_timestamp` (Unix seconds), so a check
 that stops running is noticed too.
@@ -119,7 +121,7 @@ The timer only knows 2xx or not. `sudo ovhost status` also reads the body a serv
 | Shown | Means |
 |---|---|
 | `ready` | a 2xx with nothing below. A plain 2xx (no body, text, or JSON that claims no readiness, such as `{}` or `{"ok":true}`) also reads `ready`, and so does a legacy liveness body such as Computer's `/api/health` `{"status":"ok","service":"openvibe-computer"}` |
-| `degraded(media)` | a 2xx naming the checks in the service's `degraded` list: optional checks that failed and required checks that were skipped, each named only when its own entry in `checks` says so explicitly (`required: false` and status `fail`, or `required: true` and status `skipped`) at its own ISO `checked_at` that is not stale, and the `degraded` list names it. The service still serves. `degraded(unverified)`: no check really passed (status `ok` with its own ISO `checked_at` that is not stale), or a degraded check's own evidence is stale, missing or contradicts the list |
+| `degraded(media)` | a 2xx naming the checks in the service's `degraded` list: optional checks that failed and required checks that were skipped, each named only when its own entry in `checks` says so explicitly (`required: false` and status `fail`, or `required: true` and status `skipped`) at its own ISO `checked_at` that is not stale, and the `degraded` list names it. The service still serves. `degraded(unverified)`: no check really passed (status `ok` with its own ISO `checked_at` that is not stale), or a degraded check's own evidence is stale, missing or contradicts the list. Beside a named check that is `degraded(media,unverified)`: media is current, another listed check is not |
 | `STALE(db)` | a 2xx, but the answer (`since <time>`) or a required check is older than 15 minutes, or more than 60 seconds later than ovhost's clock |
 | `UNVERIFIED(checked_at)` | a 2xx whose readiness body cannot be checked: JSON that does not parse or was cut off (`body`), no `service` (`service`), no ISO `checked_at` that is a real date, a `ready` that is not `true`/`false` (`ready`), a `status` other than `ready`/`degraded`/`not_ready` (`status`), a `failed`, `degraded` or `skipped` that is not a list (its name), no `checks` map, or checks that are not named checks or whose `required` is not `true`/`false` (`checks`), or a required check with no ISO time (its name). A bare claim such as `{"ready":true}` or `{"status":"ready"}` is `UNVERIFIED(service)`. Not ready |
 | `NOT READY (200: db)` | a 2xx whose body says it is not ready: `ready: false`, status `not_ready`, any `failed` entry (one whose name cannot be shown included), or a required check that did not pass |
@@ -144,8 +146,8 @@ A skipped optional check is not `degraded`: it is listed under `skipped` in `--j
 still reads `ready` when another check passed. A time up to 60 seconds ahead (clock skew) counts as fresh.
 
 `--json` adds `state`, `checkedAt` (the service's time, rewritten as ISO 8601 UTC; a time in any other
-form is dropped), `observedAt` (when ovhost asked), the check names, `unverified` (what could not be
-checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
+form is dropped), `observedAt` (when ovhost asked), the check names, `unconfirmed` (listed degraded checks whose own
+evidence is not current), `unverified` (what could not be checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
 `STALE`: a 2xx the body does not contradict, bound to this service, with evidence that can be checked.
 It shows only check names and times, never a check's detail or error text. A degraded or stale service
 says nothing about any other service.

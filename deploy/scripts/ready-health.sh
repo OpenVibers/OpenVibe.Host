@@ -163,7 +163,7 @@ done < "$TMP/probes"
 # (an old answer is stale, not degraded now) and complete (evidence that cannot be checked, or a body cut at
 # BODY_MAX, is unverified), at the time the answer completed. A check is named only with its own fresh entry
 # in `checks` that states it (required:false and fail, or required:true and skipped) and that the `degraded`
-# list names; stale, missing or contradictory evidence names none.
+# list names; stale, missing or contradictory evidence names none, and writes _unverified instead.
 # A 2xx that reads ready, and a plain 2xx (no readiness JSON), write nothing here;
 # a non-2xx writes only wrong_service, since 0 already says not ready. Only a 2xx that reads degraded writes
 # openvibe_service_degraded, for the check names it gives (the shared pattern, at most 20). None of this
@@ -206,7 +206,8 @@ for (const row of fs.readFileSync(answers, 'utf8').split('\n')) {
     }
     if (!ok || r.state !== 'degraded') continue;
     const names = [...new Set(r.degraded)].sort().slice(0, 20);
-    if (!names.length) names.push('_unverified');
+    // _unverified: no check really passed, or a listed check's evidence is not current (beside named ones too).
+    if (!names.length || r.unconfirmed.length) names.push('_unverified');
     for (const name of names) process.stdout.write(`openvibe_service_degraded{service="${id}",check="${name}"} 1\n`);
 }
 JS

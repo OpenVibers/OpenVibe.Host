@@ -446,6 +446,9 @@ runTests([
             // Its check failed explicitly and freshly, but the body has no `degraded` list to agree with it.
             nolist: { ...readyBody('nolist', fresh, { degraded: ['media'], checks: { db, media: failedMedia } }), degraded: undefined },
             edge: readyBody('edge', iso(T0 - 898e3), { degraded: ['media'], checks: { db, media: failedMedia } }),
+            // Two listed checks: media's evidence is current, cache's is an hour old. media is named, and cache,
+            // which is not known to be degraded now, is _unverified instead of its name (not dropped).
+            mixed: readyBody('mixed', fresh, { degraded: ['cache', 'media'], checks: { db, media: failedMedia, cache: { ...failedMedia, checked_at: old } } }),
         };
         const servers = {};
         for (const [id, body] of Object.entries(bodies)) {
@@ -466,11 +469,14 @@ runTests([
         for (const s of Object.values(servers)) s.close();
         assert.strictEqual(r.status, 0, r.stderr);
         const lines = r.stdout.trim().split('\n');
-        assert.strictEqual(lines.filter((l) => /^openvibe_service_ready\{.*\} 1$/.test(l)).length, 9, 'every 2xx is still ready 1');
+        assert.strictEqual(lines.filter((l) => /^openvibe_service_ready\{.*\} 1$/.test(l)).length, 10, 'every 2xx is still ready 1');
         assert.deepStrictEqual(lines.filter((l) => l.startsWith('openvibe_service_ready_state') || l.startsWith('openvibe_service_degraded')), [
             'openvibe_service_ready_state{service="current",state="degraded"} 1',
             'openvibe_service_degraded{service="current",check="media"} 1',
             'openvibe_service_ready_state{service="edge",state="stale"} 1',
+            'openvibe_service_ready_state{service="mixed",state="degraded"} 1',
+            'openvibe_service_degraded{service="mixed",check="media"} 1',
+            'openvibe_service_degraded{service="mixed",check="_unverified"} 1',
             'openvibe_service_ready_state{service="noentry",state="degraded"} 1',
             'openvibe_service_degraded{service="noentry",check="_unverified"} 1',
             'openvibe_service_ready_state{service="nolist",state="degraded"} 1',
@@ -494,9 +500,9 @@ runTests([
             const state = lines.find((l) => l.startsWith(`openvibe_service_ready_state{service="${id}"`));
             assert.ok(state && state.includes(`state="${st.state}"`), `${id}: the script says what status says (${st.state})`);
             const named = lines.filter((l) => l.startsWith(`openvibe_service_degraded{service="${id}"`)).map((l) => l.match(/check="([^"]+)"/)[1]);
-            assert.deepStrictEqual(named, st.state === 'degraded' ? (st.degraded.length ? st.degraded : ['_unverified']) : [], id);
+            assert.deepStrictEqual(named, st.state === 'degraded' ? [...st.degraded, ...(!st.degraded.length || st.unconfirmed.length ? ['_unverified'] : [])] : [], id);
         }
-        assert.ok(!/check="media"\} 1$/m.test(lines.filter((l) => !l.includes('service="current"')).join('\n')), 'no other service names media');
+        assert.ok(!/check="media"\} 1$/m.test(lines.filter((l) => !l.includes('service="current"') && !l.includes('service="mixed"')).join('\n')), 'no other service names media');
     }),
     test('all 2xx exits 0, a service without a ready URL is skipped, and the file is replaced in one rename', async () => {
         const live = await service(200);
