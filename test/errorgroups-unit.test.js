@@ -50,6 +50,43 @@ async function runUnit(host) {
     return host.cli(...argv.slice(1));
 }
 
+/** The textfile's samples: [{ name, service, value }]. */
+function samples(host) {
+    const f = host.files.get(PROM_FILE);
+    const out = [];
+    for (const line of String(f ? f.content : '').split('\n')) {
+        const m = /^(\w+)\{service="([^"]+)"\} (\S+)$/.exec(line);
+        if (m) out.push({ name: m[1], service: m[2], value: Number(m[3]) });
+    }
+    return out;
+}
+/**
+ * Which of the rules file's error-group alerts fire on these samples at `nowSec`, read from each rule's own expr (the
+ * two shapes the file uses; a shape this does not know fails the test rather than read as quiet).
+ */
+function firing(host, nowSec) {
+    const fired = [];
+    const all = samples(host);
+    const series = (name) => all.filter((x) => x.name === name);
+    const cmp = (a, op, b) => ({ '>': a > b, '<': a < b, '==': a === b })[op];
+    for (const [, alert, expr] of rules.matchAll(/alert: (OpenVibeErrorGroups\w*|OpenVibeErrorLoop)\n\s+expr: ([^\n]+)/g)) {
+        let m = /^max by \(service\) \((\w+) (>|<|==) (\d+) and on \(service\) \(time\(\) - (\w+)\) < (\d+)\)$/.exec(expr);
+        if (m) {
+            const stamp = new Map(series(m[4]).map((x) => [x.service, x.value]));
+            for (const x of series(m[1])) if (cmp(x.value, m[2], Number(m[3])) && stamp.has(x.service) && nowSec - stamp.get(x.service) < Number(m[5])) fired.push(`${alert}{${x.service}}`);
+            continue;
+        }
+        m = /^time\(\) - (min|max)\((\w+)\) > (\d+)$/.exec(expr);
+        if (m) {
+            const vals = series(m[2]).map((x) => x.value);
+            if (vals.length && nowSec - Math[m[1]](...vals) > Number(m[3])) fired.push(alert);
+            continue;
+        }
+        assert.fail(`${alert}: an expr this test cannot evaluate: ${expr}`);
+    }
+    return fired;
+}
+
 runTests([
     test('the unit runs ovhost errors --metrics over every service, as root, never failing on a found loop', () => {
         const d = unitDirectives([service]);
@@ -102,6 +139,30 @@ runTests([
         }
         const named = await scenario().cli('errors', 'nosuch');
         assert.strictEqual(named.code, 2, `a service the inventory does not list is not a stuck loop: ${named.out}`);
+    }),
+
+    test('runs that stop (inventory refused, timer off) do not leave the rules silent: a ticket says nothing is measured', async () => {
+        const host = scenario();
+        host.put('/var/lib/prometheus/node-exporter/.keep', '');
+        const sec = () => Math.floor(host.exec.now() / 1000);
+        assert.deepStrictEqual(firing(host, sec()), [], 'never run (the timer not installed): every rule is quiet');
+        stuckLive(host);
+        assert.strictEqual((await runUnit(host)).code, 1);
+        assert.deepStrictEqual(firing(host, sec()), ['OpenVibeErrorLoop{live}'], 'a fresh run names the loop');
+        // Healthy hourly runs, each as late as the timer allows: no ticket about missed runs.
+        const gap = (3600 + 300 + 45 * 60) * 1000;
+        host.advance(gap);
+        assert.deepStrictEqual(firing(host, sec()), ['OpenVibeErrorLoop{live}'], 'the worst gap between good runs is not a missed run');
+        // From now on every run reads nothing: the inventory is refused (exit 2, the unit failed, nothing written).
+        host.put('/etc/openvibe/host.json', '{"services": {', { mode: 0o640, owner: 'root' });
+        for (let h = 0; h < 4; h += 1) {
+            host.advance(HOUR);
+            const r = await runUnit(host);
+            assert.strictEqual(r.code, 2, r.out);
+        }
+        const now = firing(host, sec());
+        assert.ok(!now.includes('OpenVibeErrorLoop{live}'), 'the loop\'s measurement is too old to count');
+        assert.deepStrictEqual(now, ['OpenVibeErrorGroupsMissed'], 'Live still loops and nothing reads it: one ticket says so, not silence');
     }),
 
     test('the timer comes round hourly, and a run never leaves the gauge older than the rules\' 3-hour window', () => {

@@ -6,7 +6,8 @@ After=systemd-journald.service
 [Service]
 Type=oneshot
 # Root reads every service's journal and writes node_exporter's textfile collector; it reads, it never restarts or
-# changes a service. --metrics feeds OpenVibeErrorLoop and OpenVibeErrorGroupsUnread (deploy/prometheus).
+# changes a service. --metrics feeds OpenVibeErrorLoop, OpenVibeErrorGroupsUnread and OpenVibeErrorGroupsMissed
+# (deploy/prometheus).
 User=root
 ExecStart=/usr/local/bin/ovhost errors --metrics
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

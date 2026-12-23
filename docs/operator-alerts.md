@@ -279,9 +279,12 @@ other service's lines as they were: `openvibe_error_loops{service}` (only when k
 than 3 hours. A missing textfile directory or a failed write is reported and exits 2.
 
 `openvibe-errorgroups.timer` runs `ovhost errors --metrics` every hour (`deploy/systemd`). It is off until an operator
-installs it (below); until then the gauges are never written and both rules stay quiet. Exit 1 (a loop found and
+installs it (below); until then the gauges are never written and the rules stay quiet. Exit 1 (a loop found and
 written) counts as a good run; exit 2 (a journal not read, the gauges not written, or `/etc/openvibe/host.json` missing
-or refused) marks the unit failed.
+or refused) marks the unit failed. Nothing watches a failed unit, so `OpenVibeErrorGroupsMissed` opens one ticket when
+no run has written the gauges for 3 hours (the timer stopped or failing): from then on the two rules above are quiet
+because nothing is measured, not because nothing loops. A host that ran `--metrics` by hand without the timer gets it
+too; install the timer, or remove `openvibe_error_groups.prom`.
 
 ## Commands
 
