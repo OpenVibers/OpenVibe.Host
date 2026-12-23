@@ -440,6 +440,54 @@ runTests([
         assert.strictEqual(r.code, 0, r.out);
     }),
 
+    test('a sudoers name in another case is the same name: sudo matches names case-blind by default', async () => {
+        // sudoers(5): case_insensitive_user and case_insensitive_group are on by default, so these name the broker.
+        for (const [line, as] of [
+            ['OVBROKER ALL=(ALL) NOPASSWD: ALL', ' \\(as OVBROKER\\)'],
+            ['OvBroker ALL=(ALL) NOPASSWD: ALL', ' \\(as OvBroker\\)'],
+            ['%OVAGENTS ALL=(ALL) NOPASSWD: ALL', ' \\(as %OVAGENTS\\)'],
+            ['%:OVAGENTS ALL=(ALL) NOPASSWD: ALL', ' \\(as %:OVAGENTS\\)'],
+            ['%SYSTEMD-JOURNAL ALL=(ALL) NOPASSWD: ALL', ' \\(as %SYSTEMD-JOURNAL\\)'],
+            ['"OVBROKER" ALL=(ALL) NOPASSWD: ALL', ' \\(as OVBROKER\\)'],
+            ['User_Alias STAFF = alice, OVBROKER', ' \\(as OVBROKER\\)'],
+            ['Defaults:OVBROKER env_keep+=LD_PRELOAD', ' \\(as OVBROKER\\)'],
+        ]) {
+            const host = installed();
+            host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu\nsystemd-journal:x:101:ovbroker\novbroker:x:1001:\novagents:x:1002:ovbroker\n');
+            host.put('/etc/sudoers.d/zz-case', `${line}\n`, { mode: 0o440 });
+            await loose(host, new RegExp(`zz-case gives ovbroker${as} more than /usr/local/bin/ovhost`));
+        }
+        // Another user's name in capitals still names no ovbroker.
+        const host = installed();
+        host.put('/etc/sudoers.d/alice', 'ALICE ALL=(ALL:ALL) ALL\n%STAFF ALL=(ALL) ALL\n', { mode: 0o440 });
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
+    }),
+
+    test('a secure_path the broker can write, or one that is not absolute, is loose: the root ovhost finds node there', async () => {
+        // The broker's own home: a `node` it puts in /home/ovbroker/bin runs as root through ovhost's `#!/usr/bin/env node`.
+        let host = installed();
+        host.put('/etc/sudoers.d/zz-path', 'Defaults secure_path="/home/ovbroker/bin:/usr/bin"\n', { mode: 0o440 });
+        await loose(host, /\/home\/ovbroker must be root's and writable by root only \(owner ovbroker[^\n]*zz-path's secure_path as root/);
+        // A directory others can write, bound to the runas user or the command too.
+        for (const line of ['Defaults secure_path=/usr/bin:/srv/drop', 'Defaults>root secure_path="/srv/drop"', 'Defaults!/usr/local/bin/ovhost secure_path=/srv/drop', 'Defaults:ALL secure_path = /srv/drop/bin']) {
+            host = installed();
+            await host.exec.mkdir('/srv/drop', { owner: 'root', mode: 0o777 });
+            host.put('/etc/sudoers.d/zz-path', `${line}\n`, { mode: 0o440 });
+            await loose(host, /\/srv\/drop must be root's and writable by root only \(owner root, mode 777\)[^\n]*secure_path as root/);
+        }
+        for (const [line, what] of [['Defaults secure_path="bin:/usr/bin"', 'bin'], ['Defaults secure_path=/usr/bin::/bin', 'an empty entry'], ['Defaults secure_path=.:/usr/bin', '\\.']]) {
+            host = installed();
+            host.put('/etc/sudoers.d/zz-path', `${line}\n`, { mode: 0o440 });
+            await loose(host, new RegExp(`zz-path sets a secure_path with ${what}: not an absolute directory`));
+        }
+        // The distributions' secure_path, and another user's, pass.
+        host = installed();
+        host.put('/etc/sudoers.d/zz-path', 'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin"\nDefaults:alice secure_path=/home/alice/bin\n', { mode: 0o440 });
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
+    }),
+
     test('a Defaults line that lets the environment into the root ovhost is loose, whatever it is bound to', async () => {
         for (const [line, what] of [
             ['Defaults env_keep=LD_PRELOAD', 'lets LD_PRELOAD into the environment of what sudo runs'],
@@ -495,6 +543,25 @@ runTests([
         await loose(withWords(['/home/ovbroker/x']), /passes \/home\/ovbroker\/x to ovhost as root: a path/);
         // The registry's own literal options pass.
         for (const lits of [['--no-fetch'], ['--limit', '20'], ['--set', '--json'], ['--wait-idle']]) assert.strictEqual((await withWords(lits).cli('access-gate')).code, 0, lits.join(' '));
+    }),
+
+    test('a literal option or path the gate passes to journalctl or echo is loose: only the registry\'s own pass', async () => {
+        const plain = (words) => {
+            const host = installed();
+            const conds = words.map((w, k) => `"\${w[${k}]}" == '${w}'`).join(' && ');
+            host.put('/usr/local/bin/ovx-gate', GATE.replace(/\ndeny\n$/, () => [
+                '', '# journal',
+                `if [[ $n -eq ${words.length} && ${conds} ]]; then log "ok: journal $cmd"; exec "\${w[@]}"; fi`,
+                'deny', ''].join('\n')), { mode: 0o755 });
+            return host;
+        };
+        await loose(plain(['journalctl', '--file=/etc/shadow']), /passes --file=\/etc\/shadow to journalctl: a path/);
+        await loose(plain(['journalctl', '--rotate']), /passes --rotate to journalctl: an option the broker may not use \(only -u, -n, --no-pager\)/);
+        await loose(plain(['journalctl', '-D', 'x']), /passes -D to journalctl/);
+        await loose(plain(['journalctl', '/usr/bin/sudo']), /passes \/usr\/bin\/sudo to journalctl: a path/);
+        await loose(plain(['echo', '-e', 'ok']), /passes -e to echo: an option the broker may not use \(none\)/);
+        // The registry's journal read, literally written, passes.
+        assert.strictEqual((await plain(['journalctl', '-u', 'openvibe-live.service', '-n', '200', '--no-pager']).cli('access-gate')).code, 0);
     }),
 
     test('what sudo runs as ovhost must be root\'s, as must every directory above it and its install', async () => {

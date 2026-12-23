@@ -371,15 +371,15 @@ Reporting a vulnerability: [SECURITY.md](SECURITY.md). Stage B's threat review (
   ssh login) or the setup is loose: a key without the forced command (or with a second one), `pty` or forwarding turned
   back on, any other key option that does not narrow it (`cert-authority`, `tunnel=`, …) or a line that is not a key,
   sudo beyond ovhost (by name, uid, any of the user's groups, `ALL` anywhere in a user list or `User_Alias`, quoted or
-  backslash- or `\xNN`-escaped as sudoers allows, or in a file `/etc/sudoers` includes), a `Defaults` line (global, or
+  backslash- or `\xNN`-escaped as sudoers allows, in any case as sudo's default `case_insensitive_user`/`_group` match, or in a file `/etc/sudoers` includes), a `Defaults` line (global, or
   bound to hosts, commands, runas users or `ALL`) that keeps a variable other than locale and display ones in ovhost's
-  environment (`env_keep`/`env_check`), sets `setenv`, `env_file` or `group_plugin`, or turns `env_reset` off, a grant sudo never reads (no `/etc/sudoers`, a file it does not include, or a name with
+  environment (`env_keep`/`env_check`), sets `setenv`, `env_file` or `group_plugin`, or turns `env_reset` off, or a `secure_path` with a relative entry or a directory (or one above it) others can write — ovhost's `env node`, `systemctl` and `git` are found there as root —, a grant sudo never reads (no `/etc/sudoers`, a file it does not include, or a name with
   a `.` or a trailing `~` that `@includedir` skips), an include path this check cannot read as sudo does (a comment
   after it is dropped, as sudo drops it), an admin group, a home, gate, sudoers file or any directory above them others
   can write, a `/usr/local/bin/ovhost` that is missing, is not `<install>/bin/ovhost`, or whose link, file, install
   (its code and `node_modules`) or any directory above them others can write, or a gate line `ov access ssh-setup` does not write (another program or payload, an extra condition, an
   argument regex that accepts a path or an option beyond `--wait-idle`, `--restart`, `--no-fetch`, `--json` and
-  `--dry-run`, or a literal path or option after `sudo ovhost` beyond those, `--limit` and `--set`). Run it after the one-time install and before `ov access ssh-setup <target> --installed` switches the
+  `--dry-run`, or a literal path or option after `sudo ovhost` beyond those, `--limit` and `--set`, or after `journalctl` beyond `-u`, `-n` and `--no-pager`). Run it after the one-time install and before `ov access ssh-setup <target> --installed` switches the
   broker to its key.
 
 ## Development
