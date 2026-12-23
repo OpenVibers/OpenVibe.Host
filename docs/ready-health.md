@@ -65,6 +65,19 @@ the others — reaches `/etc/prometheus/rules/openvibe.yml`.
 
 All three travel the usual path ([operator-alerts.md](operator-alerts.md)).
 
+`deploy/prometheus/openvibe-rules.test.yml` holds promtool unit tests for this alert: a service degraded
+for an hour opens one ticket (not at 59 minutes, and it clears once the service reads healthy), and a
+probe that stopped leaves an old degraded file that never fires it (`OpenVibeServiceReadyMissed` pages
+instead). From a checkout:
+
+```bash
+promtool check rules deploy/prometheus/openvibe-rules.yml
+promtool test rules deploy/prometheus/openvibe-rules.test.yml
+```
+
+CI runs both with a pinned promtool (`scripts/promtool.sh`), plus two broken copies of the rule that
+each case must catch (`test/prometheus-rules-promtool.test.js`). The test file is not copied to the host.
+
 ## Install (once)
 
 ```bash

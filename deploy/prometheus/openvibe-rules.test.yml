@@ -1,0 +1,71 @@
+# promtool unit tests for openvibe-rules.yml (docs/ready-health.md, "The alert"). Not copied to the host:
+#   promtool check rules deploy/prometheus/openvibe-rules.yml
+#   promtool test rules deploy/prometheus/openvibe-rules.test.yml
+# CI runs both with a pinned promtool (scripts/promtool.sh; test/prometheus-rules-promtool.test.js).
+# openvibe_service_ready_last_run_timestamp holds the time the readiness probe last finished, so a fresh
+# probe is written here as 0+60xN (its value is the evaluation time) and a stopped one as a flat value.
+rule_files:
+  - openvibe-rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # A service that answers ready but degraded opens one ticket after an hour, even when its degraded
+  # check changes on the way, never pages, and clears once the service reads healthy again.
+  - name: a degraded service fires after an hour
+    interval: 1m
+    input_series:
+      - series: 'openvibe_service_ready{service="cam"}'
+        values: '1x120'
+      - series: 'openvibe_service_ready{service="blog"}'
+        values: '1x120'
+      - series: 'openvibe_service_degraded{service="cam",check="media"}'
+        values: '1x30'
+      - series: 'openvibe_service_degraded{service="cam",check="search"}'
+        values: '_x31 1x60'
+      - series: 'openvibe_service_ready_last_run_timestamp'
+        values: '0+60x120'
+    alert_rule_tests:
+      - eval_time: 59m
+        alertname: OpenVibeServiceDegraded
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: OpenVibeServiceDegraded
+        exp_alerts:
+          - exp_labels: { severity: ticket, service: cam }
+            exp_annotations:
+              summary: 'cam has answered ready but degraded for an hour (checks: search): it still serves; sudo ovhost status cam'
+      - eval_time: 61m
+        alertname: OpenVibeServiceNotReady
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: OpenVibeServiceReadyMissed
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: OpenVibeServiceDegraded
+        exp_alerts: []
+
+  # The probe stops at 30m and its last file stays in place, degraded line included. That old file is
+  # not a degraded service: the probe that stopped pages as OpenVibeServiceReadyMissed instead.
+  - name: an old probe file does not fire
+    interval: 1m
+    input_series:
+      - series: 'openvibe_service_ready{service="cam"}'
+        values: '1x150'
+      - series: 'openvibe_service_degraded{service="cam",check="media"}'
+        values: '1x150'
+      - series: 'openvibe_service_ready_last_run_timestamp'
+        values: '0+60x30 1800x120'
+    alert_rule_tests:
+      - eval_time: 61m
+        alertname: OpenVibeServiceDegraded
+        exp_alerts: []
+      - eval_time: 121m
+        alertname: OpenVibeServiceDegraded
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: OpenVibeServiceReadyMissed
+        exp_alerts:
+          - exp_labels: { severity: page }
+            exp_annotations:
+              summary: 'The readiness check has not completed a run for more than 20 minutes (openvibe-readyhealth.timer; check systemctl status openvibe-readyhealth.service)'
