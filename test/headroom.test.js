@@ -21,7 +21,7 @@ const goodRule = (name, over = {}) => ({ name, type: 'alerting', health: 'ok', s
  * A host whose Prometheus answers each call. disk/cpu: a number, null (empty vector), a raw sample, or 'down'.
  * loop: [[job, sample]...]. up: [[job, 0|1]...]. rules: an array of rule objects, or 'down'. warn: query -> warnings.
  */
-function withPrometheus({ stamp = NOW_S, disk = 0.30, cpu = 0.40, loop = JOBS.map((j, i) => [j, [0.05, 0.12, 0.03, 0.04][i]]), alerts = [], up = null, rules = null, warn = {}, diskRows = null } = {}) {
+function withPrometheus({ stamp = NOW_S, disk = 0.30, cpu = 0.40, loop = JOBS.map((j, i) => [j, [0.05, 0.12, 0.03, 0.04][i]]), alerts = [], up = null, rules = null, warn = {}, diskRows = null, interval = 60 } = {}) {
     const host = scenario();
     const one = (v, metric = {}) => ({ metric, value: [stamp, v] });
     const iso = new Date(host.exec.now() - 30000).toISOString();
@@ -32,7 +32,7 @@ function withPrometheus({ stamp = NOW_S, disk = 0.30, cpu = 0.40, loop = JOBS.ma
     set(QUERIES.alerts, alerts === 'down' ? 'down' : alerts.map((a) => one('1', { alertname: a, alertstate: 'firing' })));
     set(QUERIES.up, up === 'down' ? 'down' : (up || ['node', ...JOBS].map((j) => [j, 1])).map(([job, v]) => one(String(v), { job })));
     const ruleList = rules || [goodRule('DiskAlmostFull'), goodRule('MemoryLow')];
-    host.http.set(rulesUrl(PROM), () => (rules === 'down' ? { status: 503, body: 'down' } : { status: 200, body: { status: 'success', data: { groups: [{ name: 'openvibe', interval: 60, lastEvaluation: iso, rules: ruleList.map((r) => ({ ...r, lastEvaluation: r.lastEvaluation === null ? iso : r.lastEvaluation })) }] } } }));
+    host.http.set(rulesUrl(PROM), () => (rules === 'down' ? { status: 503, body: 'down' } : { status: 200, body: { status: 'success', data: { groups: [{ name: 'openvibe', interval, lastEvaluation: iso, rules: ruleList.map((r) => ({ ...r, lastEvaluation: r.lastEvaluation === null ? iso : r.lastEvaluation })) }] } } }));
     return host;
 }
 
@@ -201,6 +201,39 @@ runTests([
         const up = await run(withPrometheus({ up: [['node', 1], ['events', 1], ['live', 0], ['live', 1], ['media', 1], ['tools', 1]] }));
         assert.strictEqual(up.code, 1);
         assert.deepStrictEqual(up.r.decision.batch.reasons, ['target not up: live']);
+    }),
+    test('a malformed sample (hex, binary, octal, padded) is no reading; a real zero still is', async () => {
+        for (const bad of ['0x1', '0b1', '0o1', ' 0.1 ', '1\n']) {
+            const { code, r } = await run(withPrometheus({ cpu: bad }));
+            assert.strictEqual(code, 1, `sample ${JSON.stringify(bad)}`);
+            assert.strictEqual(r.measurements.cpuBusy, null, `sample ${JSON.stringify(bad)}`);
+            assert.deepStrictEqual(r.decision.batch.reasons, ['no CPU reading'], `sample ${JSON.stringify(bad)}`);
+        }
+        const up = await run(withPrometheus({ up: [['node', 1], ['events', 1], ['live', '0x1'], ['media', 1], ['tools', 1]] }));
+        assert.strictEqual(up.code, 1);
+        assert.deepStrictEqual(up.r.decision.batch.reasons, ['target not up: live'], 'an up of "0x1" is not 1');
+        for (const ok of ['0', '0.0', '-0', '1e-3', '.5']) {
+            const { code, r } = await run(withPrometheus({ cpu: ok }));
+            assert.strictEqual(code, 0, `sample ${ok}`);
+            assert.ok(r.measurements.cpuBusy === Number(ok), `sample ${ok} read as ${r.measurements.cpuBusy}`);
+        }
+    }),
+    test('a required rule whose state is missing or not one Prometheus defines is not known to be quiet: defer', async () => {
+        for (const state of [undefined, '', 'unknown', 'Firing']) {
+            const { code, r } = await run(withPrometheus({ rules: [goodRule('DiskAlmostFull', { state }), goodRule('MemoryLow')] }));
+            assert.strictEqual(code, 1, `state ${JSON.stringify(state)}`);
+            assert.deepStrictEqual(r.decision.batch.reasons, ['alert rule not evaluating: DiskAlmostFull (state unknown)'], `state ${JSON.stringify(state)}`);
+        }
+    }),
+    test('a rule evaluated more than three minutes ago is not evaluating, whatever interval its group reports', async () => {
+        const hourAgo = new Date(scenario().exec.now() - 3600000).toISOString();
+        for (const interval of [3600, 1e9]) {
+            const { code, r } = await run(withPrometheus({ interval, rules: [goodRule('DiskAlmostFull'), goodRule('MemoryLow', { lastEvaluation: hourAgo })] }));
+            assert.strictEqual(code, 1, `interval ${interval}`);
+            assert.deepStrictEqual(r.decision.batch.reasons, ['alert rule not evaluating: MemoryLow (not evaluated recently)'], `interval ${interval}`);
+        }
+        const recent = await run(withPrometheus({ interval: 3600 }));
+        assert.strictEqual(recent.code, 0, 'a rule evaluated 30 s ago is current');
     }),
     test('decide: unverified rules or services are never headroom', () => {
         assert.deepStrictEqual(decide({ ...goodReadings(), rules: null }).batch, { action: 'defer', reasons: ['alert rules unknown'] });
