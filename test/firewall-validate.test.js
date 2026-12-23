@@ -58,6 +58,52 @@ runTests([
         assert.ok(findings.some((f) => f.level === 'warn' && /is not an executable file/.test(f.message)), JSON.stringify(findings));
     }),
 
+    test('the probe must be executable by verify.as, the user it runs as, not only by root', async () => {
+        const host = withHost(EXAMPLE.firewall); // verify.as: ubuntu
+        host.put('/etc/passwd', 'root:x:0:0:root:/root:/bin/bash\nubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n');
+        host.put('/etc/group', 'root:x:0:\nubuntu:x:1000:\n');
+        // root:root 0700: root may run it, ubuntu may not, so an apply could never verify itself.
+        host.put(PROBE, '#!/bin/sh\n', { mode: 0o700, owner: 'root' });
+        let { findings } = await firewallFindings(host);
+        assert.ok(findings.some((f) => f.level === 'warn' && f.message.includes(`${PROBE} is not executable by ubuntu`)), JSON.stringify(findings));
+        assert.ok(!findings.some((f) => f.level === 'ok' && /probe .* present/.test(f.message)), JSON.stringify(findings));
+        // root:root 0750 with ubuntu outside the group: still not.
+        host.put(PROBE, '#!/bin/sh\n', { mode: 0o750, owner: 'root' });
+        ({ findings } = await firewallFindings(host));
+        assert.ok(findings.some((f) => f.level === 'warn' && f.message.includes('is not executable by ubuntu')), JSON.stringify(findings));
+        // ubuntu in the file's group: it may.
+        host.put('/etc/group', 'root:x:0:ubuntu\nubuntu:x:1000:\n');
+        ({ findings } = await firewallFindings(host));
+        assert.ok(findings.some((f) => f.level === 'ok' && f.message === `outside TCP probe ${PROBE} present`), JSON.stringify(findings));
+        // Owned by ubuntu with u+x: it may.
+        host.put(PROBE, '#!/bin/sh\n', { mode: 0o700, owner: 'ubuntu' });
+        ({ findings } = await firewallFindings(host));
+        assert.ok(findings.some((f) => f.level === 'ok' && f.message === `outside TCP probe ${PROBE} present`), JSON.stringify(findings));
+        // A verify.as user this host does not have cannot run anything.
+        const typo = withHost({ ...EXAMPLE.firewall, verify: { ...EXAMPLE.firewall.verify, as: 'ubuntoo' } });
+        typo.put('/etc/passwd', 'root:x:0:0:root:/root:/bin/bash\nubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n');
+        typo.put(PROBE, '#!/bin/sh\n', { mode: 0o755, owner: 'root' });
+        ({ findings } = await firewallFindings(typo));
+        assert.ok(findings.some((f) => f.level === 'warn' && /verify\.as user ubuntoo does not exist/.test(f.message)), JSON.stringify(findings));
+    }),
+
+    test('a probe that someone other than root (or verify.as) can rewrite is a warning, not "present"', async () => {
+        // Whoever can rewrite the probe decides whether an applied policy is kept: `exit 0` keeps one that locked SSH out.
+        for (const [mode, owner] of [[0o777, 'root'], [0o775, 'root'], [0o755, 'deploy']]) {
+            const host = withHost(EXAMPLE.firewall);
+            host.put(PROBE, '#!/bin/sh\n', { mode, owner });
+            const { code, findings } = await firewallFindings(host);
+            assert.strictEqual(code, 0);
+            assert.ok(findings.some((f) => f.level === 'warn' && f.message.includes(`${PROBE} can be changed by`)), `${mode.toString(8)} ${owner}: ${JSON.stringify(findings)}`);
+            assert.ok(!findings.some((f) => f.level === 'ok' && /probe .* present/.test(f.message)), JSON.stringify(findings));
+        }
+        // Without verify.as it runs as root, so only root may own it.
+        const asRoot = withHost({ ...EXAMPLE.firewall, verify: { argv: EXAMPLE.firewall.verify.argv } });
+        asRoot.put(PROBE, '#!/bin/sh\n', { mode: 0o755, owner: 'ubuntu' });
+        const { findings } = await firewallFindings(asRoot);
+        assert.ok(findings.some((f) => f.level === 'warn' && f.message.includes('can be changed by ubuntu')), JSON.stringify(findings));
+    }),
+
     test('a block without a probe or a recovery path warns about each', async () => {
         const host = withHost({ management: [{ port: 22, proto: 'tcp' }] });
         const { findings } = await firewallFindings(host);
