@@ -9,7 +9,8 @@
  *   frontSection({ popular, stats })               the front page's domain block
  *
  * Prices are what registrars publish, each with the day it was checked and its source; the five-year cost is the
- * first year plus four renewals at the same registrar. Registrar search links are plain links (never affiliate).
+ * first year plus four renewals at the same registrar. Where a row's cheapest prices come from different registrars,
+ * each names its registrar, and the row's day is that of its oldest price. Registrar search links are plain links (never affiliate).
  */
 const seo = require('openvibe-shared/seo');
 const glyphs = require('openvibe-shared/glyphs');
@@ -33,6 +34,10 @@ const select = (name, label, options, current) => `<label><span>${esc(label)}</s
 // A renewal more than a fifth above the first year is the usual trap: a cheap first year, then the real price.
 const searchAt = (registrar, name, fallback) => { const r = domains.REGISTRARS.find((x) => x.name === registrar); return r ? r.search(name) : fallback; };
 const jumps = (r) => r.register != null && r.renew != null && r.renew > r.register * 1.2;
+// Where a cheapest price comes from: the cheapest first year and the cheapest renewal can be at different registrars.
+const at = (r, k) => { const src = r.price_sources && r.price_sources[k]; return src && r.registrars > 1 ? `<span class="hd-at">at ${esc(src.registrar)}</span>` : ''; };
+// A row is as old as its stalest price (older rows without sources keep the day they were read).
+const rowDay = (r) => day(r.prices_checked_at || r.checked_at) || '';
 const jumpChip = (r) => (jumps(r) ? ' <span class="hc-chip" title="The renewal costs more than the first year">Renews higher</span>' : '');
 
 function checkForm({ value = '', tld = '', label = 'Is your name free?', autofocus = false } = {}) {
@@ -53,12 +58,12 @@ function tldTable(rows, { caption }) {
 <thead><tr><th scope="col">Ending</th><th scope="col" class="hc-n">First year</th><th scope="col" class="hc-n">Renewal</th><th scope="col" class="hc-n">Transfer</th><th scope="col" class="hc-n">5 years</th>${many ? '<th scope="col" class="hc-n">Registrars</th>' : ''}<th scope="col">Checked</th></tr></thead>
 <tbody>${rows.map((r) => `<tr>
 <th scope="row" data-label="Ending">${link(tldHref(r.tld), esc(r.display))}<span class="hc-kind">${esc(domains.KIND_LABEL[r.kind] || '')}</span></th>
-<td data-label="First year" class="hc-n hd-first"><span class="hc-price">${usd(r.register)}</span></td>
-<td data-label="Renewal" class="hc-n">${usd(r.renew)}${jumpChip(r)}</td>
-<td data-label="Transfer" class="hc-n hc-dim">${usd(r.transfer)}</td>
-<td data-label="5 years" class="hc-n">${usd(r.five_year)}</td>
+<td data-label="First year" class="hc-n hd-first"><span class="hc-price">${usd(r.register)}</span>${at(r, 'register')}</td>
+<td data-label="Renewal" class="hc-n">${usd(r.renew)}${at(r, 'renew')}${jumpChip(r)}</td>
+<td data-label="Transfer" class="hc-n hc-dim">${usd(r.transfer)}${at(r, 'transfer')}</td>
+<td data-label="5 years" class="hc-n">${usd(r.five_year)}${at(r, 'five_year')}</td>
 ${many ? `<td data-label="Registrars" class="hc-n hc-dim">${esc(String(r.registrars))}</td>` : ''}
-<td data-label="Checked" class="hc-checked">${esc(day(r.checked_at) || '')}</td>
+<td data-label="Checked" class="hc-checked">${esc(rowDay(r))}</td>
 </tr>`).join('')}</tbody></table></div>`;
 }
 
@@ -140,17 +145,19 @@ const STATUS_TEXT = {
     unknown: (c) => `<p class="hd-verdict">Not known</p><p>${esc(c.reason || 'The registry did not answer.')}</p>`,
 };
 
+const atText = (r, k) => { const src = r.price_sources && r.price_sources[k]; return src && r.registrars > 1 ? ` at ${esc(src.registrar)}` : ''; };
+
 function check(c) {
     const own = c.prices.find((p) => p.tld === c.tld);
     const others = c.prices.filter((p) => p.tld !== c.tld);
     const card = c.name ? `<section class="hd-status hd-${esc(c.status)}" aria-live="polite">${STATUS_TEXT[c.status](c)}
-${own ? `<p class="hd-cost">${c.status === 'registered' ? `A ${esc(domains.displayTld(c.tld))} name` : 'It'} costs from <strong>${usd(own.register)}</strong> the first year and <strong>${usd(own.renew)}</strong> a year after. ${link(tldHref(c.tld), `Every registrar's ${esc(domains.displayTld(c.tld))} price`)}</p>` : ''}
+${own ? `<p class="hd-cost">${c.status === 'registered' ? `A ${esc(domains.displayTld(c.tld))} name` : 'It'} costs from <strong>${usd(own.register)}</strong>${atText(own, 'register')} the first year and <strong>${usd(own.renew)}</strong>${atText(own, 'renew')} a year after. ${link(tldHref(c.tld), `Every registrar's ${esc(domains.displayTld(c.tld))} price`)}</p>` : ''}
 <p class="hc-dim hd-src">${c.server ? `Asked ${esc(c.server)} over RDAP${c.cached ? ' a few minutes ago' : ' just now'}.` : ''}</p></section>` : '';
     const alts = others.length ? `<section aria-labelledby="hd-alt-h"><h2 id="hd-alt-h">${esc(c.label)} with other endings</h2>
 <div class="hc-table-wrap"><table class="hc-table hd-table"><caption>Cheapest price at any registrar</caption>
 <thead><tr><th scope="col">Name</th><th scope="col" class="hc-n">First year</th><th scope="col" class="hc-n">Renewal</th><th scope="col" class="hc-n">5 years</th><th scope="col"><span class="hd-sr">Check</span></th></tr></thead>
 <tbody>${others.map((p) => { const n = `${c.label}.${p.tld}`; return `<tr><th scope="row" data-label="Name">${link(tldHref(p.tld), esc(`${c.labelDisplay}${p.display}`))}</th>
-<td data-label="First year" class="hc-n hd-first"><span class="hc-price">${usd(p.register)}</span></td><td data-label="Renewal" class="hc-n">${usd(p.renew)}${jumpChip(p)}</td><td data-label="5 years" class="hc-n">${usd(p.five_year)}</td>
+<td data-label="First year" class="hc-n hd-first"><span class="hc-price">${usd(p.register)}</span>${at(p, 'register')}</td><td data-label="Renewal" class="hc-n">${usd(p.renew)}${at(p, 'renew')}${jumpChip(p)}</td><td data-label="5 years" class="hc-n">${usd(p.five_year)}${at(p, 'five_year')}</td>
 <td data-label="Check" class="hd-go">${link(checkHref(n), `Check ${esc(`${c.labelDisplay}${p.display}`)}`, 'button hc-button-quiet')}</td></tr>`; }).join('')}</tbody></table></div></section>` : '';
     return `<nav class="hc-crumbs" aria-label="Breadcrumb">${link('/catalog/domains', 'Domains')} / Check a name</nav>
 <header class="hc-head"><p class="hc-eyebrow">Domain check</p><h1 class="hd-name">${esc(c.display || c.labelDisplay)}</h1></header>
