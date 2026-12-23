@@ -693,6 +693,41 @@ runTests([
         assert.strictEqual(r.code, 0, r.out);
     }),
 
+    test('a group member written after a blank is a member, as the C library reads /etc/group', async () => {
+        // getgrouplist skips the blank after a comma: `ubuntu, ovbroker` puts the broker in sudo, and the stock
+        // `%sudo ALL=(ALL:ALL) ALL` in /etc/sudoers then gives it everything.
+        for (const members of ['ubuntu, ovbroker', 'ubuntu,\tovbroker', ' ovbroker']) {
+            const host = installed();
+            host.put('/etc/group', `root:x:0:\nsudo:x:27:${members}\nsystemd-journal:x:101:ovbroker\novbroker:x:1001:\n`);
+            await loose(host, /ovbroker is in sudo: that is root without the gate/);
+            await loose(host, /\/etc\/sudoers gives ovbroker \(as %sudo\) more than \/usr\/local\/bin\/ovhost/);
+        }
+        // Another user after a blank is still someone else.
+        const host = installed();
+        host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu, alice\nsystemd-journal:x:101:ovbroker\novbroker:x:1001:\n');
+        assert.strictEqual((await host.cli('access-gate')).code, 0);
+    }),
+
+    test('an account sharing the broker\'s uid is loose: sudo reads the broker as the first passwd line with its uid', async () => {
+        // getpwuid(1001) is alice here, so sudo applies alice's ALL to the broker; and alice's own login is the broker.
+        for (const order of ['alice-first', 'broker-first']) {
+            const host = installed();
+            const alice = 'alice:x:01001:1001::/home/alice:/bin/bash\n';
+            const broker = 'ovbroker:x:1001:1001::/home/ovbroker:/bin/bash\n';
+            host.put('/etc/passwd', `root:x:0:0:root:/root:/bin/bash\n${order === 'alice-first' ? alice + broker : broker + alice}`);
+            host.put('/etc/sudoers.d/alice', 'alice ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+            await loose(host, /ovbroker shares uid 1001 with alice: sudo reads the broker by the first passwd line with that uid/);
+        }
+        // A uid this check cannot read may be 1001 (the C library reads ` 1001` and `+1001` as 1001).
+        let host = installed();
+        host.put('/etc/passwd', 'root:x:0:0:root:/root:/bin/bash\nalice:x:+1001:1001::/home/alice:/bin/bash\novbroker:x:1001:1001::/home/ovbroker:/bin/bash\n');
+        await loose(host, /\/etc\/passwd has 1 account\(s\) whose uid this check cannot read \(alice:\+1001\): any of them may share ovbroker's uid/);
+        // Other accounts with their own uids, and other accounts' sudo, still pass.
+        host = installed();
+        host.put('/etc/sudoers.d/ubuntu', 'ubuntu ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        assert.strictEqual((await host.cli('access-gate')).code, 0);
+    }),
+
     test('a key option hidden behind an escaped quote is read as sshd reads it: \\" does not end a value', async () => {
         // sshd (opt_dequote) reads from="*,x\"" as one value and the pty, port-forwarding after it as options that undo
         // restrict; the environment="X=\"" after them closes the quote a naive splitter would have left open.
