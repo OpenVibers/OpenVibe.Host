@@ -418,6 +418,85 @@ runTests([
         assert.strictEqual(r.code, 0, r.out);
     }),
 
+    test('a hex-escaped sudoers name is the name sudo decodes: sudo beyond ovhost through it is loose', async () => {
+        // sudo decodes \xNN in a word and in a quoted string (toke_util.c fill_txt): \x6f is o, \x62 is b, \x23 is #, \x41 is A.
+        for (const [line, as] of [
+            ['\\x6fvbroker ALL=(ALL) NOPASSWD: ALL', ''],
+            ['"ov\\x62roker" ALL=(ALL) NOPASSWD: ALL', ''],
+            ['\\x231001 ALL=(ALL) NOPASSWD: ALL', ' \\(as #1001\\)'],
+            ['\\x41LL ALL=(ALL) NOPASSWD: ALL', ' \\(as ALL\\)'],
+            ['alice, \\x41\\x4c\\x4c ALL=(ALL) NOPASSWD: ALL', ' \\(as ALL\\)'],
+            ['User_Alias STAFF = \\x41LL', ' \\(as ALL\\)'],
+            ['\\x2bovagents ALL=(ALL) NOPASSWD: ALL', ' \\(as \\+ovagents\\)'],
+        ]) {
+            const host = installed();
+            host.put('/etc/sudoers.d/zz-hex', `${line}\n`, { mode: 0o440 });
+            await loose(host, new RegExp(`zz-hex gives ovbroker${as} more than /usr/local/bin/ovhost`));
+        }
+        // Another user's name spelled in hex still names no ovbroker; \x without two hex digits is a plain x.
+        const host = installed();
+        host.put('/etc/sudoers.d/alice', '\\x61lice ALL=(ALL:ALL) ALL\n\\xovbroker ALL=(ALL) ALL\n', { mode: 0o440 });
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
+    }),
+
+    test('a Defaults line that lets the environment into the root ovhost is loose, whatever it is bound to', async () => {
+        for (const [line, what] of [
+            ['Defaults env_keep=LD_PRELOAD', 'lets LD_PRELOAD into the environment of what sudo runs'],
+            ['Defaults@ALL env_keep=LD_PRELOAD', 'lets LD_PRELOAD into'],
+            ['Defaults!/usr/local/bin/ovhost env_keep=LD_PRELOAD', 'lets LD_PRELOAD into'],
+            ['Defaults>root env_keep="LD\\x5fPRELOAD"', 'lets LD_PRELOAD into'],
+            ['Defaults:ALL env_check=NODE_OPTIONS', 'lets NODE_OPTIONS into'],
+            ['Defaults env_keep+=NODE_OPTIONS', 'lets NODE_OPTIONS into'],
+            ['Defaults env_keep += "LANG LC_* PATH"', 'lets PATH into'],
+            ['Defaults env_reset, env_keep = "COLORS LD_*"', 'lets LD_\\* into'],
+            ['Defaults !env_reset', 'turns env_reset off'],
+            ['Defaults setenv', 'sets setenv'],
+            ['Defaults env_file=/home/ovbroker/env', 'sets env_file'],
+        ]) {
+            const host = installed();
+            host.put('/etc/sudoers.d/zz-env', `${line}\n`, { mode: 0o440 });
+            await loose(host, new RegExp(`zz-env ${what}`));
+        }
+        // Locale and display variables (the distributions' defaults), another user's Defaults, or a removal, still pass.
+        const host = installed();
+        host.put('/etc/sudoers.d/zz-env', [
+            'Defaults env_reset, mail_badpass, use_pty',
+            'Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
+            'Defaults env_keep = "COLORS DISPLAY HOSTNAME HISTSIZE KDEDIR LS_COLORS"',
+            'Defaults env_keep += "MAIL QTDIR USERNAME LANG LC_ADDRESS LC_* LANGUAGE XAUTHORITY"',
+            'Defaults env_keep -= LD_PRELOAD',
+            'Defaults:alice env_keep += "EDITOR LD_PRELOAD"',
+            '',
+        ].join('\n'), { mode: 0o440 });
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
+    }),
+
+    test('a group plugin, which decides %:group beyond /etc/group, is loose', async () => {
+        const host = installed();
+        host.put('/etc/sudoers.d/zz-plugin', 'Defaults group_plugin="group_file.so /etc/sudo.group"\n%:ovagents ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /zz-plugin sets a group_plugin: it decides group membership beyond \/etc\/group/);
+    }),
+
+    test('a literal option or path the gate passes to the root ovhost is loose, as its regex form is', async () => {
+        const withWords = (lits) => {
+            const host = installed();
+            const conds = lits.map((w, k) => `"\${w[${k + 4}]}" == '${w}'`).join(' && ');
+            host.put('/usr/local/bin/ovx-gate', GATE.replace(/\ndeny\n$/, () => [
+                '', '# deploy',
+                `if [[ $n -eq ${4 + lits.length} && "\${w[0]}" == 'sudo' && "\${w[1]}" == 'ovhost' && "\${w[2]}" == 'deploy' && "\${w[3]}" =~ $re_deploy_svc && ${conds} ]]; then log "ok: deploy $cmd"; exec sudo -n -- "\${w[@]:1}"; fi`,
+                'deny', ''].join('\n')), { mode: 0o755 });
+            return host;
+        };
+        await loose(withWords(['--force']), /passes --force to ovhost as root: an option the broker may not use/);
+        await loose(withWords(['--inventory=/home/ovbroker/host.json']), /passes --inventory=\/home\/ovbroker\/host.json to ovhost as root: a path/);
+        await loose(withWords(['--inventory']), /passes --inventory to ovhost as root: an option the broker may not use/);
+        await loose(withWords(['/home/ovbroker/x']), /passes \/home\/ovbroker\/x to ovhost as root: a path/);
+        // The registry's own literal options pass.
+        for (const lits of [['--no-fetch'], ['--limit', '20'], ['--set', '--json'], ['--wait-idle']]) assert.strictEqual((await withWords(lits).cli('access-gate')).code, 0, lits.join(' '));
+    }),
+
     test('what sudo runs as ovhost must be root\'s, as must every directory above it and its install', async () => {
         // Not installed: the grant runs nothing, and the gate's ovhost actions fail.
         let host = installed();
