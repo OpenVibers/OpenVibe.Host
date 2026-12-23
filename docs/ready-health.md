@@ -116,6 +116,27 @@ checked) and `answeredAs` (the other service's id). `ok` is true only for `ready
 It shows only check names and times, never a check's detail or error text. A degraded or stale service
 says nothing about any other service.
 
+### `ovhost status --checks`: each component and its own time
+
+`--checks` prints, under each service's row, one line for every named check in that service's own answer
+(sorted by name, at most 64), with the check's own `checked_at` rewritten as ISO 8601 UTC:
+
+| Shown | Means |
+|---|---|
+| `healthy` | status `ok`, with its own time, not older than 15 minutes (or more than 60 seconds ahead) |
+| `degraded` | an optional check that did not pass, or a required check that was skipped: the service still serves |
+| `stale` | status `ok`, but its time is old (or too far ahead) |
+| `unavailable` | a required check that did not pass |
+| `skipped` | an optional check that checked nothing |
+| `unverified` | status `ok` with no usable time (`no time`): it proves nothing |
+
+`optional` follows a check marked `required: false`. A component's word is its own: the service's word on
+the row above is unchanged, and a bad component of one service says nothing about any other service or the
+host. A service with no answer shows `no answer, so no checks to show`, one that answered as another service
+shows none of that answer's checks, and a plain 2xx shows `no named checks in its answer`. `--json` always
+carries the same list as `ready.components` (`name`, `state`, `required`, `checkedAt`) and
+`ready.componentsOmitted`. Without `--checks` the table is one row per service, as before.
+
 ## What it cannot see
 
 - A 2xx says the readiness endpoint answered, not that the service works: a readiness route that forgets
