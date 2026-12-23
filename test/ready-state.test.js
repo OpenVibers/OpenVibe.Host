@@ -496,4 +496,36 @@ runTests([
         assert.deepStrictEqual([by.live.ok, by.live.state, by.live.degraded, by.live.synthetic], [true, 'ready', [], [{ name: 'demo_seed', status: 'fail', checkedAt: ago(3) }]]);
         assert.deepStrictEqual([by.events.ok, by.events.state], [true, 'degraded']);
     }),
+
+    test('the synthetic map openvibe-shared/ready writes (name -> result, never in checks) is shown, and never hides a real check', async () => {
+        // The body openvibe-shared/ready answers with a failing demo check and one whose first run has not finished.
+        const shared = (over = {}) => ({ ready: true, status: 'ready', checked_at: ago(1), failed: [], degraded: [], skipped: [], checks: { db: check(ago(1)) },
+            synthetic: { demo_seed: { status: 'fail', required: false, synthetic: true, error: 'QA route answered 502', latency_ms: 1, checked_at: ago(2) },
+                routing_proof: { status: 'pending', required: false, synthetic: true, pending: true, pending_since: ago(1) } }, ...over });
+        const st = readyState(ok(shared()), { nowMs: NOW });
+        assert.deepStrictEqual([st.state, st.failed, st.degraded], ['ready', [], []]);
+        assert.deepStrictEqual(st.synthetic, [{ name: 'demo_seed', status: 'fail', checkedAt: ago(2) }, { name: 'routing_proof', status: 'pending', checkedAt: null }]);
+        assert.strictEqual(syntheticLine(st), `demo/QA, not counted: demo_seed fail at ${ago(2)}; routing_proof pending (no time)`);
+        // Its only passing check synthetic: not green. The error body's empty map: nothing to show.
+        assert.strictEqual(readyState(ok(shared({ status: 'degraded', checks: {}, synthetic: { demo_seed: check(ago(1), false) } })), { nowMs: NOW }).state, 'degraded');
+        assert.deepStrictEqual(readyState(ok(shared({ synthetic: {} })), { nowMs: NOW }).synthetic, []);
+        // A map entry named like a real check never takes that check's failure away, on a 2xx or a 503.
+        const clash = { ready: false, status: 'not_ready', failed: ['db'], checks: { db: check(ago(1), true, 'fail') }, synthetic: { db: { ...check(ago(1), false, 'fail'), synthetic: true } } };
+        const down = readyState({ ok: false, status: 503, body: JSON.stringify({ service: 'live', ...shared(clash) }) }, { nowMs: NOW });
+        assert.deepStrictEqual([down.state, down.failed, down.synthetic, readyLabel({ ...down, status: 503 })], ['not_ready', ['db'], [], 'NOT READY (503: db)']);
+        const up = readyState(ok(shared({ status: 'degraded', degraded: ['feed'], checks: { db: check(ago(1)), feed: check(ago(1), false, 'fail') }, synthetic: { feed: { ...check(ago(1), false), synthetic: true } } })), { nowMs: NOW });
+        assert.deepStrictEqual([up.state, up.unverified, up.degraded], ['unverified', ['synthetic'], ['feed']]);
+        // A map that is not a map of named synthetic results is unverified, never read as "no demo checks".
+        for (const bad of [['demo_seed'], 'demo_seed', { 'Bad Name': check(ago(1), false) }, { demo_seed: 'fail' }, { demo_seed: { ...check(ago(1), false), synthetic: false } }]) {
+            const r = readyState(ok(shared({ synthetic: bad })), { nowMs: NOW });
+            assert.deepStrictEqual([r.state, r.unverified], ['unverified', ['synthetic']], JSON.stringify(bad));
+        }
+        // ovhost status prints the line for such a body too.
+        const host = scenario();
+        host.advance(NOW - host.exec.now());
+        host.http.set('http://127.0.0.1:3000/api/ready', () => ({ status: 200, body: { service: 'live', ...shared() } }));
+        const text = await host.cli('status', 'live');
+        assert.strictEqual(text.code, 0, text.out);
+        assert.match(text.out, new RegExp(`^live +[0-9a-f]{12} ready .*\n {11}demo/QA, not counted: demo_seed fail at ${ago(2).replace(/\./g, '\\.')}; routing_proof pending \\(no time\\)$`, 'm'));
+    }),
 ]);
