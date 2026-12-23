@@ -1,0 +1,8 @@
+[Unit]
+Description=How far WAL archiving is behind (alert DataWalArchiveBehind)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/openvibe-data/wal-metric.sh
+Nice=10

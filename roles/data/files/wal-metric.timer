@@ -1,0 +1,9 @@
+[Unit]
+Description=Measure the WAL archive every five minutes
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=30
+
+[Install]
+WantedBy=timers.target
