@@ -104,6 +104,62 @@ runTests([
         assert.ok(findings.some((f) => f.level === 'warn' && f.message.includes('can be changed by ubuntu')), JSON.stringify(findings));
     }),
 
+    test('a script probe verify.as may execute but not read is a warning; an execute-only binary is not', async () => {
+        // The kernel lets ubuntu exec a root:root 0711 script, then /bin/sh cannot open it: "Permission denied", exit 2,
+        // which an apply reads as "no answer" and rolls the policy back, every time.
+        const host = withHost(EXAMPLE.firewall); // verify.as: ubuntu
+        host.put('/etc/passwd', 'root:x:0:0:root:/root:/bin/bash\nubuntu:x:1000:1000::/home/ubuntu:/bin/bash\n');
+        host.put('/etc/group', 'root:x:0:\nubuntu:x:1000:\n');
+        host.put(PROBE, '#!/bin/sh\nexit 0\n', { mode: 0o711, owner: 'root' });
+        let { code, findings } = await firewallFindings(host);
+        assert.strictEqual(code, 0);
+        assert.ok(findings.some((f) => f.level === 'warn' && f.message.includes(`${PROBE} is a script ubuntu may not read`)), JSON.stringify(findings));
+        assert.ok(!findings.some((f) => f.level === 'ok' && /probe .* present/.test(f.message)), JSON.stringify(findings));
+        // Readable by ubuntu: it runs.
+        host.put(PROBE, '#!/bin/sh\nexit 0\n', { mode: 0o755, owner: 'root' });
+        ({ findings } = await firewallFindings(host));
+        assert.ok(findings.some((f) => f.level === 'ok' && f.message === `outside TCP probe ${PROBE} present`), JSON.stringify(findings));
+        // A compiled probe needs no read bit.
+        host.put(PROBE, '\x7fELF\x02\x01\x01', { mode: 0o711, owner: 'root' });
+        ({ findings } = await firewallFindings(host));
+        assert.ok(findings.some((f) => f.level === 'ok' && f.message === `outside TCP probe ${PROBE} present`), JSON.stringify(findings));
+    }),
+
+    test('a probe in a directory someone else can write to is a warning: they can replace it', async () => {
+        const fw = { ...EXAMPLE.firewall, verify: { ...EXAMPLE.firewall.verify, argv: ['/opt/probes/outside', '203.0.113.10', '22'] } };
+        const cases = [
+            [{ owner: 'deploy', mode: 0o755 }, 'deploy'],
+            [{ owner: 'root', mode: 0o777 }, 'every user'],
+            [{ owner: 'root', mode: 0o775 }, 'its group'],
+        ];
+        for (const [dir, by] of cases) {
+            const host = withHost(fw);
+            host.put('/opt/probes/outside', '#!/bin/sh\n', { mode: 0o755, owner: 'root' });
+            await host.exec.mkdir('/opt/probes', dir);
+            const { code, findings } = await firewallFindings(host);
+            assert.strictEqual(code, 0);
+            assert.ok(findings.some((f) => f.level === 'warn' && f.message.includes('/opt/probes/outside can be replaced by')
+                && f.message.includes(`/opt/probes (owner ${dir.owner}, mode ${dir.mode.toString(8)})`) && f.message.includes(by)), JSON.stringify(findings));
+            assert.ok(!findings.some((f) => f.level === 'ok' && /probe .* present/.test(f.message)), JSON.stringify(findings));
+        }
+        // A sticky world-writable directory (like /tmp) lets nobody replace root's file; verify.as owning it is fine.
+        for (const dir of [{ owner: 'root', mode: 0o1777 }, { owner: 'ubuntu', mode: 0o755 }]) {
+            const host = withHost(fw);
+            host.put('/opt/probes/outside', '#!/bin/sh\n', { mode: 0o755, owner: 'root' });
+            await host.exec.mkdir('/opt/probes', dir);
+            const { findings } = await firewallFindings(host);
+            assert.ok(findings.some((f) => f.level === 'ok' && f.message === 'outside TCP probe /opt/probes/outside present'), `${JSON.stringify(dir)}: ${JSON.stringify(findings)}`);
+        }
+        // A symlinked probe: the directory of the file it points to counts too.
+        const host = withHost(EXAMPLE.firewall);
+        host.put('/srv/deploy/probe', '#!/bin/sh\n', { mode: 0o755, owner: 'root' });
+        await host.exec.mkdir('/srv/deploy', { owner: 'deploy', mode: 0o755 });
+        host.ensureDir('/usr/local/bin', 'root', 0o755);
+        await host.exec.symlink('/srv/deploy/probe', PROBE);
+        const { findings } = await firewallFindings(host);
+        assert.ok(findings.some((f) => f.level === 'warn' && f.message.includes(`${PROBE} can be replaced by deploy`) && f.message.includes('/srv/deploy (owner deploy')), JSON.stringify(findings));
+    }),
+
     test('a block without a probe or a recovery path warns about each', async () => {
         const host = withHost({ management: [{ port: 22, proto: 'tcp' }] });
         const { findings } = await firewallFindings(host);

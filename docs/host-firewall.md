@@ -58,8 +58,9 @@ control elsewhere open a plain TCP connection to the public address and port; ex
 else no answer), `confirmSeconds`, and `recovery` (the provider's out-of-band console). ovhost ships no probe.
 
 `sudo ovhost validate host` reads that block and runs nothing. It warns, without failing, when the probe file is
-missing or not executable by `verify.as` (the user it runs as; root without it), when that user does not exist, when
-anyone but root or that user can rewrite the probe (whatever it exits decides whether a policy is kept), when no
-probe is declared, or when no recovery path is named. Without a block it only
+missing or not executable by `verify.as` (the user it runs as; root without it), when it is a `#!` script that user
+may not read (its interpreter could not open it), when that user does not exist, when anyone but root or that user
+can rewrite the probe or replace it by writing to a directory on its way, its symlinks' targets included (whatever it
+exits decides whether a policy is kept), when no probe is declared, or when no recovery path is named. Without a block it only
 says so. Putting a `firewall` block into production's `/etc/openvibe/host.json`, and switching a firewall on, stay
 the owner's decision.
