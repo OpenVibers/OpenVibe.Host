@@ -7,7 +7,7 @@ const { createPgTelemetrySink, startTelemetryRetention } = require('openvibe-sdk
 
 async function main() {
 const { app, ctx } = await createApp();
-const { config } = ctx;
+const { config, traffic } = ctx;
 
 // Socket activation (2026-10-31): systemd's .socket unit holds the listener across restarts, so a deploy
 // queues requests in the kernel instead of answering 502. Without the socket unit, the usual listen.
@@ -39,12 +39,13 @@ const subscriptions = startSubscriptions({
 const { stop } = gracefulStop({
     name: 'Host',
     server,
-    stop: [() => ctx.worker.stop(), () => { if (subscriptions) subscriptions.stop(); }, () => (ctx.analytics ? ctx.analytics.stop() : undefined)],
+    stop: [() => ctx.worker.stop(), () => { if (subscriptions) subscriptions.stop(); }],
     close: [
         () => ctx.outbox.stop(),
         () => ctx.stopMetrics(),
         async () => { if (telemetryRetention) await telemetryRetention.stop(); await telemetry.stop(); },
         () => ctx.store.close(),
+        () => traffic?.stop(),   // request analytics: one last flush, never past its 1 s stopMs
     ],
     drainMs: 4000,
     deadlineMs: 5000,

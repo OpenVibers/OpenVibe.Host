@@ -31,10 +31,12 @@ const { createRdap } = require('./catalog/rdap');
 const { createDomainCheck } = require('./catalog/domain-check');
 const { createBenchmarks } = require('./catalog/benchmarks');
 const { createCatalogApi, createCatalogPages } = require('./http/catalog');
-const { createAnalyticsCollector } = require('./analytics');
+const { forService } = require('openvibe-sdk/analytics');
 const { renderPage, assetVersion, setRelease, twinHeader } = require('./render/layout');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// The prefixes createApp mounts its routers at (app.use below), for the analytics route labels.
+const ROUTER_MOUNTS = ['/console', '/catalog/inference', '/catalog', '/api/v1/catalog/inference-planner', '/api/v1/catalog'];
 const VERSION = require('../package.json').version;
 const SPACE_URL = 'https://openvibe.space';
 const MOVED = 'Static hosting moved to OpenVibe.Space.';
@@ -107,6 +109,17 @@ async function createApp(opts = {}) {
     const ctx = { config, store, plannerConfig, dataSources, keyedFeeds, outbox, catalog, domainCheck, benchmarks, community, catalogIngest, catalogSearch, auth, viewers, worker, log, views };
     ctx.console = require('./console/console').createConsole({ store, config, catalog, fetchImpl: opts.fetchImpl, log });
     const app = express();
+    // Request analytics (plan-analytics-1219 P1, openvibe-sdk analytics.forService): one bounded event per finished request to
+    // Network's ingest with Host's own token. Null (nothing mounted) without ANALYTICS_INGEST_URL, in a drill, or without a
+    // credential or ANALYTICS_VISITOR_KEY. Mounted before every route; `mounts` are the prefixes the routers below sit at,
+    // so their events read /catalog/... and /api/v1/catalog/..., not /:mount/....
+    ctx.traffic = forService({
+        service: 'Host', baseUrl: config.baseUrl, networkUrl: config.networkInternalUrl,
+        clientId: config.oauth.clientId, clientSecret: config.oauth.clientSecret,
+        env: opts.env || process.env, drill: config.drill, log, mounts: ROUTER_MOUNTS,
+        ...(opts.fetchImpl ? { fetch: opts.fetchImpl } : {}),
+    });
+    if (ctx.traffic) app.use(ctx.traffic);
     plannerConfig.mount(app);
     // GET /openapi.json (SEO-3): this service's public API as OpenAPI 3.1, generated from the contracts
     // (openvibe-contracts); the operations they mark internal-only are left out.
@@ -142,10 +155,6 @@ async function createApp(opts = {}) {
     app.locals.ctx = ctx;
     app.use(sharedMetrics.httpMetrics(registry).middleware);
     app.use(require('openvibe-sdk/service').telemetryMiddleware);   // request telemetry: a no-op until server/index.js calls telemetry.init()
-    // Analytics P1 (plan-analytics-1219): one bounded event per finished request, env-gated and inert
-    // when unconfigured. Created once per app from config.analytics (see server/analytics.js).
-    ctx.analytics = opts.analytics !== undefined ? opts.analytics : createAnalyticsCollector({ config, fetchImpl: opts.fetchImpl, log });
-    if (ctx.analytics) app.use(ctx.analytics);
     const catalogHost = new URL(config.baseUrl).hostname.toLowerCase();
     app.use((req, res, next) => {
         let hostname;

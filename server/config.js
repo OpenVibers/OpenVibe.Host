@@ -22,13 +22,6 @@ function load(env = process.env) {
         baseUrl,
         // Restore drills (HOST_DRILL=1): background jobs and outbound reporting stay off.
         drill: env.HOST_DRILL === '1' || env.HOST_DRILL === 'true',
-        // Analytics P1 collect (plan-analytics-1219): the SDK collector posts one bounded event per finished
-        // request to Network's ingest with Host's own service token (network.analytics.ingest). Unset
-        // ANALYTICS_INGEST_URL: off, nothing mounted or sent (see ./analytics.js).
-        analytics: {
-            ingestUrl: trim(env.ANALYTICS_INGEST_URL || ''),
-            visitorKey: String(env.ANALYTICS_VISITOR_KEY || '').trim(),
-        },
         // IndexNow (openvibe-shared/indexnow): with a key, each catalog page a pull adds or reprices is sent to search
         // engines in one batch, and the key is served at /<key>.txt. Unset: off.
         indexnow: { key: String(env.INDEXNOW_KEY || '').trim() },
