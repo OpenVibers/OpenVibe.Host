@@ -19,10 +19,26 @@ install_file() {
     return 0
 }
 
-# secret NAME → the value, generated once into $SECRETS (root, 0600)
+# install_dir DIR MODE OWNER:GROUP → create DIR when it is missing (--check only says so)
+install_dir() {
+    if [ -d "$1" ]; then return 1; fi
+    if [ "$CHECK" = 1 ]; then log "would create $1"; return 1; fi
+    install -d -m "$2" -o "${3%%:*}" -g "${3##*:}" "$1"
+    log "created $1"
+    return 0
+}
+
+# secret NAME → the value, generated once into $SECRETS (root, 0600). Under --check it only reads: a missing one is
+# reported (on stderr, outside the value) and comes back empty.
 secret() {
-    mkdir -p /etc/openvibe && touch "$SECRETS" && chmod 600 "$SECRETS"
     local v
+    if [ "$CHECK" = 1 ]; then
+        v=$(grep -E "^$1=" "$SECRETS" 2>/dev/null | head -1 | cut -d= -f2- || true)
+        [ -n "$v" ] || log "would generate $1 into $SECRETS" >&2
+        printf '%s' "$v"
+        return 0
+    fi
+    mkdir -p /etc/openvibe && touch "$SECRETS" && chmod 600 "$SECRETS"
     v=$(grep -E "^$1=" "$SECRETS" | head -1 | cut -d= -f2- || true)
     if [ -z "$v" ]; then v=$(openssl rand -hex 24); printf '%s=%s\n' "$1" "$v" >> "$SECRETS"; fi
     printf '%s' "$v"

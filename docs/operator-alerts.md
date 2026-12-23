@@ -182,6 +182,23 @@ workers rather than adding a production-host fallback. Measure current and
 proposed placements under the same workload before claiming a gain. This
 document changes no routing, runner, or live setting.
 
+### `ovhost headroom`: today's readings decide batch work
+
+`ovhost headroom [--prometheus <url>] [--json]` reads five instant queries and the alert-rule state from the host's
+Prometheus. The queries are root disk free, 15-minute CPU busy, each service's worst event-loop `stat="p99"` over
+15 minutes, whether `DiskAlmostFull` or `MemoryLow` is firing, and which scrape targets are up. `/api/v1/rules` shows
+whether those two rules are installed and evaluating. The declared services are the inventory's scrape jobs
+(`scripts/prometheus-config.js`). It answers three lanes:
+
+| Lane | Answer |
+|---|---|
+| batch (remux, transcode, backfills) | `run` only when every reading is usable and inside its limit: disk free at least 15%, CPU at most 80%, event-loop p99 at most 0.25 s for every declared service, no disk or memory alert firing or pending (a pending `MemoryLow` means memory is below its line now). Each declared service and the node target must be up. `DiskAlmostFull` and `MemoryLow` must be installed and evaluated healthily within the last 3 minutes, because an empty firing list proves nothing without them. Otherwise `defer`, with each reason. A missing, NaN, null, empty or malformed sample (`0x1`, padded text), a required rule with no known state, a partial (warned) answer, more than one series where one is expected (a job reported twice included), a sample stamped more than 2 minutes from now (an answer that describes another moment), and an unreadable inventory all defer. A real 0 is a reading. |
+| interactive | always `serve`. It is `strained` when the slowest event loop is over its limit. Request-serving work is never moved. |
+| storage | `offload` finished media when disk free is below 20% or `DiskAlmostFull` fires, even when the CPU is busy or the rules are unverified. `keep` otherwise, and `unknown` with no disk reading. |
+
+Exit code: 0 run, 1 defer, 2 Prometheus did not answer. A batch wrapper can gate itself with `ovhost headroom && …`.
+The command only reads. It starts, stops and moves nothing, and no timer or job calls it yet.
+
 ## The path
 
 ```
@@ -252,12 +269,39 @@ The release is its own series (`openvibe_browser_check_release_info`), so a fail
   offenders, duplicate scripts, JSON-LD the page does not show and statuses are in
   `/var/lib/openvibe-host/browser-watch/<site>.json` under `details`; the relay sends the first five to Network.
 
+## Recurring errors and stuck loops
+
+`sudo ovhost errors [<service>...]` reads the last 24 hours of each service's journal (its units, every worker
+instance, its auxiliary units; read-only, with a 60-second deadline per read) and groups the error lines by shape: ids,
+emails, addresses, times, query strings, values after a secret's name and every number but an HTTP 4xx/5xx status
+(retry counts, ports, sizes) are folded, so one case is one group however many lines it wrote. A line that states its
+own level (a JSON logger's `level`, `level=` or a leading `INFO`/`WARN`/`ERROR` tag) counts only at error or worse;
+a line that states none counts at journal priority err or worse, or by an error word or status. Each group names the
+service units its lines came from (systemd's own lines count for the unit they are about), and lines from any other
+unit as `unattributed`. It shows the top 20 groups per service and counts the rest as `others`. A shape seen in each of
+the last 6 hours (`--stuck-hours`) is a **stuck loop**, named once with its likely cause (`grant`, `source` or
+`other`); the command then exits 1. It found Bench's outbox case of 2026-11-02 (every event retried for days without a
+grant and an Events source) by hand; this does it in one command.
+
+A read that failed, timed out, was capped at 50,000 lines short of the stuck window, held unparsable lines, or ran on
+a journal that does not reach back over the stuck window says so (`partial read (...)`, `not read (...)`): a loop it
+saw is real, but "no loop" is unknown, and the command exits 2.
+
+`--metrics` updates `openvibe_error_groups.prom` in the textfile collector for the services it read, and leaves every
+other service's lines as they were: `openvibe_error_loops{service}` (only when known),
+`openvibe_error_groups_read_ok{service}` (0 after a failed or partial read) and
+`openvibe_error_groups_last_run_timestamp_seconds{service}`. `OpenVibeErrorLoop` opens one ticket per service after
+30 minutes, and `OpenVibeErrorGroupsUnread` one per service whose last read failed; both ignore a measurement older
+than 3 hours. A missing textfile directory or a failed write is reported and exits 2. Nothing runs
+`ovhost errors --metrics` on a timer yet, so the rules are quiet until an operator schedules it.
+
 ## Commands
 
 ```bash
 sudo ovhost alerts relay --dry-run   # what is firing, nothing sent
 sudo ovhost alerts relay             # deliver now
 sudo ovhost browser-watch --sites live --force   # check the current release now
+sudo ovhost errors bench --json       # error groups and stuck loops, last 24 h
 systemctl list-timers openvibe-alerts.timer
 ```
 

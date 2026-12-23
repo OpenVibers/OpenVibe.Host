@@ -198,6 +198,33 @@ function fakeRegistry() {
             assert.deepStrictEqual([empty.status, empty.headers.location], [301, 'https://openvibe.domains/']);
         });
 
+        await check('a row mixing registrars names each cheapest price\'s registrar, is dated by its oldest price, and costs three years at one registrar', async () => {
+            // OVHcloud's .com: a cheaper first year than Porkbun's 11.08, a dearer renewal, read four days later.
+            const ovh = { ...item('com', {}, { time: '2026-10-20T12:00:00Z' }), source_key: 'ovhcloud-domain-pricing', fields: { currency: 'USD', register: 920000000, renew: 1649000000, transfer: 920000000 } };
+            assert.strictEqual(await catalog.applyItem(ovh), 'applied');
+            const com = (await t.api('GET', '/api/v1/catalog/domains?q=com&sort=tld')).json().tlds.find((r) => r.tld === 'com');
+            const from = (k) => [com[k], com.price_sources[k].registrar, com.price_sources[k].checked_at.slice(0, 10)];
+            assert.deepStrictEqual(from('register'), [9.2, 'OVHcloud', '2026-10-20']);
+            assert.deepStrictEqual(from('renew'), [11.08, 'Porkbun', '2026-10-16']);
+            assert.deepStrictEqual(from('transfer'), [9.2, 'OVHcloud', '2026-10-20']);
+            // Not 9.20 + 2 × 11.08 = 31.36, a price nobody sells: the cheapest three years at one registrar.
+            assert.deepStrictEqual(from('three_year'), [33.24, 'Porkbun', '2026-10-16']);
+            assert.deepStrictEqual(from('five_year'), [55.4, 'Porkbun', '2026-10-16']);
+            assert.deepStrictEqual([com.registrars, com.checked_at.slice(0, 10), com.prices_checked_at.slice(0, 10)], [2, '2026-10-20', '2026-10-16'], 'the row is as old as its oldest price');
+            assert.strictEqual(com.price_sources.register.source_url, 'https://www.ovhcloud.com/en/domains/tld/');
+            const only = (await t.api('GET', '/api/v1/catalog/domains?registrar=porkbun&q=com&sort=tld')).json().tlds.find((r) => r.tld === 'com');
+            assert.deepStrictEqual([only.register, only.price_sources.register.registrar, only.registrars], [11.08, 'Porkbun', 1], 'one registrar\'s list names only that registrar');
+            const tld = (await t.api('GET', '/api/v1/catalog/domains/com')).json().tld;
+            assert.deepStrictEqual([tld.cheapest.three_year, tld.prices.map((p) => [p.registrar, p.three_year])], [33.24, [['OVHcloud', 42.18], ['Porkbun', 33.24]]]);
+            const front = (await t.api('GET', '/')).text;
+            const row = /<tr>\s*<th scope="row" data-label="Ending"><a href="https:\/\/openvibe\.domains\/tld\/com">[\s\S]*?<\/tr>/.exec(front)[0];
+            assert.match(row, /\$9\.20<\/span><span class="hd-at">at OVHcloud<\/span>/);
+            assert.match(row, /\$11\.08<span class="hd-at">at Porkbun<\/span>/);
+            assert.match(row, /class="hc-checked">2026-10-16</, 'the front page dates the row by its oldest price');
+            const checkPage = (await t.api('GET', '/catalog/domains/check-here?name=example.com')).text;
+            assert.match(checkPage, /\$9\.20<\/strong> at OVHcloud the first year and <strong>\$11\.08<\/strong> at Porkbun a year after/);
+        });
+
         await check('readiness waits for the domain tables (a release never answers without them)', async () => {
             const { CHARTER_TABLES } = require('../server/db');
             for (const table of ['catalog_tld_prices', 'catalog_tld_price_changes']) assert.ok(CHARTER_TABLES.includes(table), table);
