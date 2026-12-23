@@ -109,6 +109,12 @@ runTests([
         host = installed();
         host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu,ovbroker\novbroker:x:1001:\n');
         await loose(host, /ovbroker is in sudo: that is root without the gate/);
+        // disk writes the raw block devices, kvm opens /dev/kvm, adm reads every log: none is for the broker.
+        for (const g of ['disk:x:6:ovbroker', 'kvm:x:108:ubuntu,ovbroker', 'adm:x:4:syslog,ovbroker']) {
+            host = installed();
+            host.put('/etc/group', `root:x:0:\nsudo:x:27:ubuntu\n${g}\novbroker:x:1001:\n`);
+            await loose(host, new RegExp(`ovbroker is in ${g.split(':')[0]}: that is root without the gate`));
+        }
         host = installed();
         host.put('/etc/sudoers.d/ovbroker-openvibe-ovh', 'ovbroker ALL=(root) NOPASSWD: /usr/local/bin/ovhost\n', { mode: 0o666 });
         await loose(host, /ovbroker-openvibe-ovh must be root's and writable by root only/);
@@ -655,6 +661,36 @@ runTests([
             const r = await host.cli('access-gate');
             assert.strictEqual(r.code, 0, `${line}\n${r.out}`);
         }
+    }),
+
+    test('the primary gid names the broker in sudoers without its /etc/group line, and a gid that cannot be read is loose', async () => {
+        // sudo matches %#1001 against the passwd gid itself: with no ovbroker line in /etc/group the grant still applies.
+        for (const line of ['%#1001 ALL=(ALL) NOPASSWD: ALL', '%:#1001 ALL=(ALL) NOPASSWD: ALL']) {
+            const host = installed();
+            host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu\nsystemd-journal:x:101:ovbroker\n');
+            host.put('/etc/sudoers.d/agents', `${line}\n`, { mode: 0o440 });
+            await loose(host, new RegExp(`agents gives ovbroker \\(as ${line.split(' ')[0]}\\) more than \\/usr\\/local\\/bin\\/ovhost`));
+        }
+        // The primary group written +1001 (the C library reads it as 1001) is not skipped: the check cannot read it.
+        let host = installed();
+        host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu\nsystemd-journal:x:101:ovbroker\novbroker:x:+1001:\n');
+        host.put('/etc/sudoers.d/agents', '%#1001 ALL=(ALL) NOPASSWD: ALL\n', { mode: 0o440 });
+        await loose(host, /\/etc\/group has 1 group\(s\) whose gid this check cannot read \(ovbroker:\+1001\)/);
+        await loose(host, /agents gives ovbroker \(as %#1001\) more than/);
+        // Without any other grant, an unreadable gid alone is loose too.
+        host = installed();
+        host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu\novbroker:x: 1001:\n');
+        await loose(host, /whose gid this check cannot read \(ovbroker: 1001\): any of them may be ovbroker's/);
+        // A primary gid of 0 is root's group even with no root line in /etc/group.
+        host = installed();
+        host.put('/etc/passwd', 'root:x:0:0:root:/root:/bin/bash\novbroker:x:1001:0::/home/ovbroker:/bin/bash\n');
+        host.put('/etc/group', 'sudo:x:27:ubuntu\n');
+        await loose(host, /ovbroker has primary gid 0 \(root's group\)/);
+        // Without its group line the exact grant still passes.
+        host = installed();
+        host.put('/etc/group', 'root:x:0:\nsudo:x:27:ubuntu\n');
+        const r = await host.cli('access-gate');
+        assert.strictEqual(r.code, 0, r.out);
     }),
 
     test('a key option hidden behind an escaped quote is read as sshd reads it: \\" does not end a value', async () => {
