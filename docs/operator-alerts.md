@@ -275,8 +275,11 @@ other service's lines as they were: `openvibe_error_loops{service}` (only when k
 `openvibe_error_groups_read_ok{service}` (0 after a failed or partial read) and
 `openvibe_error_groups_last_run_timestamp_seconds{service}`. `OpenVibeErrorLoop` opens one ticket per service after
 30 minutes, and `OpenVibeErrorGroupsUnread` one per service whose last read failed; both ignore a measurement older
-than 3 hours. A missing textfile directory or a failed write is reported and exits 2. Nothing runs
-`ovhost errors --metrics` on a timer yet, so the rules are quiet until an operator schedules it.
+than 3 hours. A missing textfile directory or a failed write is reported and exits 2.
+
+`openvibe-errorgroups.timer` runs `ovhost errors --metrics` every hour (`deploy/systemd`). It is off until an operator
+installs it (below); until then the gauges are never written and both rules stay quiet. Exit 1 (a loop found and
+written) counts as a good run; exit 2 marks the unit failed.
 
 ## Commands
 
@@ -303,6 +306,9 @@ sudo apt-get update && sudo apt-get install -y google-chrome-stable
 sudo useradd --system --home-dir /var/lib/ovcheck --create-home --shell /usr/sbin/nologin ovcheck
 sudo cp /usr/local/lib/openvibe-host/deploy/prometheus/openvibe-rules.yml /etc/prometheus/rules/openvibe.yml
 sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl reload prometheus
+# Error groups (optional, off until you install it; feeds OpenVibeErrorLoop):
+sudo cp /usr/local/lib/openvibe-host/deploy/systemd/openvibe-errorgroups.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now openvibe-errorgroups.timer
 ```
 
 Network grants the `host` principal `network.operator.alert` (Network `server/identity/principals.js`), and the

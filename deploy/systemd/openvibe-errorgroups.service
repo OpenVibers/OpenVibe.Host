@@ -1,0 +1,26 @@
+[Unit]
+Description=OpenVibe error groups: each service's journal errors by shape, and the loops that fail every hour (plan 359)
+Documentation=https://github.com/OpenVibers/OpenVibe.Host/blob/main/docs/operator-alerts.md
+After=systemd-journald.service
+
+[Service]
+Type=oneshot
+# Root reads every service's journal and writes node_exporter's textfile collector; it reads, it never restarts or
+# changes a service. --metrics feeds OpenVibeErrorLoop and OpenVibeErrorGroupsUnread (deploy/prometheus).
+User=root
+ExecStart=/usr/local/bin/ovhost errors --metrics
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=OVHOST_INVENTORY=/etc/openvibe/host.json
+# Exit 1 is a stuck loop found and written to the gauges, the alert's job, not a failed run. Exit 2 (a journal not
+# read, or the textfile not written) stays a failure.
+SuccessExitStatus=1
+# node_exporter reads the textfile as another user.
+UMask=0022
+Nice=19
+CPUWeight=10
+IOSchedulingClass=idle
+# Each journal read is cut at 60 s; a run must end well before the next hour's.
+TimeoutStartSec=45min
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full

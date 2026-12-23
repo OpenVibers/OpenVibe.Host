@@ -93,7 +93,7 @@ groups:
           summary: "{{ $labels.service }}: more than 5% of requests answered 5xx for 10 minutes"
       # A service failing the same way every hour (Bench's outbox retried for days without a grant and an Events
       # source, 2026-11-02). `ovhost errors --metrics` writes the gauges, each service's own and stamped with its own
-      # run; nothing runs it on a timer yet, so these stay quiet until an operator schedules it. One ticket per
+      # run; openvibe-errorgroups.timer runs it hourly once an operator installs it, and until then these stay quiet. One ticket per
       # service, however many lines or shapes repeat; a measurement older than 3 hours no longer counts.
       - alert: OpenVibeErrorLoop
         expr: max by (service) (openvibe_error_loops > 0 and on (service) (time() - openvibe_error_groups_last_run_timestamp_seconds) < 10800)

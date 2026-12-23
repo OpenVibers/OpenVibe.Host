@@ -1,0 +1,11 @@
+[Unit]
+Description=Group the OpenVibe services' journal errors and name stuck loops, every hour (plan 359)
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+AccuracySec=1min
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
