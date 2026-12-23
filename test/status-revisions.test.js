@@ -310,6 +310,40 @@ runTests([
         assert.match(again.codeError, /changed while it was read/);
     }),
 
+    // With no on-disk release to compare with, the process's release is known but not "different from the code".
+    test('code on disk unknown (no current, current outside, a release that keeps moving): the process is unknown, never DIFFERS', async () => {
+        const host = await liveHost();
+        const link = host.inv.services.live.release.current;
+        const cur = host.resolve(link);
+        const check = async (label) => {
+            const { live } = await statusJson(host, 'live');
+            assert.strictEqual(live.code, null, label);
+            assert.strictEqual(live.artifact, null, label);
+            assert.strictEqual(live.process.state, 'unknown', `${label}: not "differs"`);
+            assert.strictEqual(live.process.release, host.firstRelease, label);
+            assert.match(live.process.reason, /code on disk is unknown/, label);
+            const out = (await host.cli('status', 'live')).out;
+            assert.doesNotMatch(out, /process \S+ DIFFERS FROM CODE/, `${label}: ${out}`);
+            assert.match(out, new RegExp(`process unknown \\(it runs ${host.firstRelease};`), label);
+        };
+        await host.exec.removeFile(link);
+        await check('no current');
+        await host.exec.symlink('/srv/elsewhere', link);
+        await check('current outside the releases');
+        await host.exec.removeFile(link);
+        await host.exec.symlink(cur, link);
+        const readlink = host.exec.readlink;
+        let n = 0;
+        host.exec.readlink = async (p) => {
+            const r = await readlink(p);
+            return p === link && (n++ % 2) ? `${r}-next` : r;
+        };
+        await check('a release that keeps moving');
+        host.exec.readlink = readlink;
+        const { live } = await statusJson(host, 'live');
+        assert.strictEqual(live.process.state, 'verified', 'and with `current` back, verified');
+    }),
+
     test('after a deploy and a rollback the process and the descriptor follow the restarted release', async () => {
         const host = await liveHost();
         liveDescriptor(host);
