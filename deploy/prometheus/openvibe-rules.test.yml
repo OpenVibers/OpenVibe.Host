@@ -25,7 +25,7 @@ tests:
         values: '_x31 1x60'
       - series: 'openvibe_service_ready_last_run_timestamp'
         values: '0+60x120'
-    alert_rule_tests:
+    alert_rule_test:
       - eval_time: 59m
         alertname: OpenVibeServiceDegraded
         exp_alerts: []
@@ -56,7 +56,7 @@ tests:
         values: '1x150'
       - series: 'openvibe_service_ready_last_run_timestamp'
         values: '0+60x30 1800x120'
-    alert_rule_tests:
+    alert_rule_test:
       - eval_time: 61m
         alertname: OpenVibeServiceDegraded
         exp_alerts: []
