@@ -27,6 +27,16 @@ groups:
         labels: { severity: page }
         annotations:
           summary: "The readiness check has not completed a run for more than 20 minutes (openvibe-readyhealth.timer; check systemctl status openvibe-readyhealth.service)"
+      # A service that answers ready but names degraded checks in its openvibe-shared/ready body (an optional
+      # check failed, or a required one was skipped): ready-health.sh writes one openvibe_service_degraded line
+      # per check while it lasts. It still serves, so a ticket, never a page, and one per service, not per check.
+      # Only while the probe's last run is fresh: an old file is OpenVibeServiceReadyMissed, not a degraded service.
+      - alert: OpenVibeServiceDegraded
+        expr: max by (service) (openvibe_service_degraded) > 0 and on () (time() - openvibe_service_ready_last_run_timestamp < 20 * 60)
+        for: 1h
+        labels: { severity: ticket }
+        annotations:
+          summary: '{{ $labels.service }} has answered ready but degraded for an hour (checks: {{ range $i, $c := printf `openvibe_service_degraded{service="%s"}` $labels.service | query }}{{ if $i }}, {{ end }}{{ $c.Labels.check }}{{ end }}): it still serves; sudo ovhost status {{ $labels.service }}'
       # OpenVibe.AI's hourly balance probe (AI server/providers/balance.js; DeepSeek). Below $2 the owner must
       # top the provider up before every AI feature on the network starts failing. This pages: at zero every AI
       # feature on the network stops, and the account can fall that far within a day of normal use.
@@ -243,6 +253,15 @@ groups:
         labels: { severity: page }
         annotations:
           summary: "WAL archiving to the pgBackRest repository is failing: point-in-time recovery is at risk"
+      # Slow is not failed: the counter above stays still while segments pile up (roles/data/files/wal-metric.sh).
+      # The metric is a timestamp, so the age grows here: if wal-metric.timer stops, its last file ages and this fires
+      # too. No absent(): only a data host with a backup repository runs the timer.
+      - alert: DataWalArchiveBehind
+        expr: time() - openvibe_wal_archive_oldest_waiting_timestamp_seconds > 1800
+        for: 15m
+        labels: { severity: page }
+        annotations:
+          summary: "WAL archiving is over 30 minutes behind, or wal-metric.timer stopped measuring it: that much would be lost with the disk, and the next backup will time out"
       # Cluster-wide pgBackRest staleness. openvibe_pgbackrest_last_backup_age_seconds is written by
       # `ovhost backup --all` (the nightly verify pass reads the stanza and records the age of its newest
       # backup), NOT by the pgbackrest-backup@ unit's own backup-metric.sh: that keeps writing

@@ -47,7 +47,8 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 HAVE_REPO=0
 if [ -f "$BACKUP_ENV" ] && grep -q '^BACKUP_S3_BUCKET=' "$BACKUP_ENV"; then HAVE_REPO=1; fi
 if [ "$HAVE_REPO" = 1 ]; then
-    echo "archive_command = 'pgbackrest --stanza=openvibe archive-push %p'" > "$TMP/archive.conf"
+    # Full-page images are most of the WAL: compressed before they are written, the archive has less to send (reload only).
+    printf '%s\n' "archive_command = 'pgbackrest --stanza=openvibe archive-push %p'" "wal_compression = 'zstd'" > "$TMP/archive.conf"
 else
     echo "archive_command = '/bin/true'   # no backup repository configured ($BACKUP_ENV): WAL is not archived" > "$TMP/archive.conf"
     log "WARNING: $BACKUP_ENV has no BACKUP_S3_BUCKET; WAL archiving is off until it does"
@@ -77,6 +78,8 @@ repo1-cipher-pass=$CIPHER
 repo1-retention-full=2
 repo1-retention-full-type=count
 process-max=2
+archive-async=y
+spool-path=/var/spool/pgbackrest
 start-fast=y
 # A backup waits for its last WAL segment to reach the repository (B2, over the internet). The default 60 s failed the
 # 2026-11-07 diff during the 02:35 load spike (ERROR [082]); five minutes rides out a slow B2 minute.
@@ -87,12 +90,18 @@ log-level-file=info
 
 [openvibe]
 pg1-path=$PGDATA
+
+# WAL goes out four segments at a time. One at a time (about 11 s each to B2) fell 449 segments behind on 2026-12-22.
+[global:archive-push]
+process-max=4
 CONF
     )
-    mkdir -p -m 755 /etc/pgbackrest   # umask 077 would make it 700, and postgres must read the file inside
+    install_dir /etc/pgbackrest 755 root:root || true   # umask 077 would make it 700, and postgres must read the file inside
     install_file "$TMP/pgbackrest.conf" /etc/pgbackrest/pgbackrest.conf 640 root:postgres || true
+    install_dir /var/spool/pgbackrest 750 postgres:postgres || true   # archive-async's .ok/.error answers (spool-path)
     install_file "$F/backup-metric.sh" /usr/local/lib/openvibe-data/backup-metric.sh 755 root:root || true
-    for u in pgbackrest-backup@.service pgbackrest-full.timer pgbackrest-diff.timer; do
+    install_file "$F/wal-metric.sh" /usr/local/lib/openvibe-data/wal-metric.sh 755 root:root || true
+    for u in pgbackrest-backup@.service pgbackrest-full.timer pgbackrest-diff.timer wal-metric.service wal-metric.timer; do
         install_file "$F/$u" "/etc/systemd/system/$u" 644 root:root && RELOAD_UNITS=1
     done
 fi
@@ -190,7 +199,7 @@ if [ "$HAVE_REPO" = 1 ]; then
     elif [ "$code" != 0 ] && [ "$code" != 2 ]; then
         log "WARNING: pgBackRest reports status $code for stanza openvibe (run: sudo -u postgres pgbackrest --stanza=openvibe info)"
     fi
-    systemctl enable -q --now pgbackrest-full.timer pgbackrest-diff.timer
+    systemctl enable -q --now pgbackrest-full.timer pgbackrest-diff.timer wal-metric.timer
 fi
 
 log "done: PostgreSQL $PGV :5432, PgBouncer :6432, Valkey :6379 (all loopback); exporters :9187 :9121 :9127"
