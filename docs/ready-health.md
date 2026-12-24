@@ -199,6 +199,33 @@ read; a word that is not a plain name shows as `other`. `--json` carries it as `
 service with no declared database has `datastore: null`. It does not say that the database named is the
 declared one, or that writes, workers, Valkey or object storage work.
 
+### `ovhost status --checks`: each component and its own time
+
+`--checks` prints, under each service's row, one line for every named check in that service's own answer
+(sorted by name, at most 64), with the check's own `checked_at` rewritten as ISO 8601 UTC:
+
+| Shown | Means |
+|---|---|
+| `healthy` | status `ok`, with its own time, not older than 15 minutes (or more than 60 seconds ahead) |
+| `degraded` | an optional check that did not pass, or a required check that was skipped: the service still serves |
+| `stale` | status `ok`, but its time is old (or too far ahead) |
+| `unavailable` | a required check that did not pass |
+| `skipped` | an optional check that checked nothing |
+| `unverified` | status `ok` with no usable time (`no time`): it proves nothing |
+
+`optional` follows a check marked `required: false`. The answer's own `failed`, `degraded` and `skipped` lists
+count too, as they do for the service's row: a component one of them names is never shown `healthy`, whatever its
+check entry says. A component's word is its own: the service's word on
+the row above is unchanged, and a bad component of one service says nothing about any other service or the
+host. A service with no answer shows `no answer, so no checks to show`, one that answered as another service
+shows none of that answer's checks, one whose checks cannot be read (a cut-off or broken body, no `service`, or a
+`checks` that is not a map) shows `its answer could not be read (body|service|checks)`, and a plain 2xx shows
+`no named checks in its answer`. A demo/QA check (`synthetic: true`, or one in the `synthetic` map) is never a
+component: it keeps its own `demo/QA, not counted` line, and an answer with only such checks shows
+`only demo/QA checks in its answer, not counted`. `--json` always
+carries the same list as `ready.components` (`name`, `state`, `required`, `checkedAt`),
+`ready.componentsOmitted` and `ready.componentsUnread` (`body`, `service`, `checks` or null). Without `--checks` the table is one row per service, as before.
+
 ## What it cannot see
 
 - A 2xx says the readiness endpoint answered, not that the service works: a readiness route that forgets
