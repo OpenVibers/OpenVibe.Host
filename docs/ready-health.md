@@ -109,6 +109,16 @@ included.
 A skipped optional check is not `degraded`: it is listed under `skipped` in `--json`, and the service
 still reads `ready` when another check passed. A time up to 60 seconds ahead (clock skew) counts as fresh.
 
+A check the service marks `synthetic: true` (demo or QA data, a routing proof), or lists in the body's
+`synthetic` map (name -> result, where `openvibe-shared/ready` puts such checks, never in `checks`), gets its
+own line under the service, `demo/QA, not counted: demo_seed fail at <time>` (`pending` while its first run
+has not finished), and never counts: it is not the check that
+passed, it does not make the service degraded, stale, unverified or not ready, and its name leaves the
+`failed`, `degraded` and `skipped` lists (`--json` lists it under `synthetic` with its status and time). A
+`synthetic` that is not `true`/`false` is `UNVERIFIED(checks)`; a `synthetic` map that is not a map of named
+results, or names a check that is also in `checks`, is `UNVERIFIED(synthetic)` and hides nothing. The HTTP answer stays the service's own:
+a 503 is not ready here and for deploys, so keep a synthetic check optional (`required: false`).
+
 `--json` adds `state`, `checkedAt` (the service's time, rewritten as ISO 8601 UTC; a time in any other
 form is dropped), `observedAt` (when ovhost asked), the check names, `unverified` (what could not be
 checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
@@ -137,7 +147,9 @@ the row above is unchanged, and a bad component of one service says nothing abou
 host. A service with no answer shows `no answer, so no checks to show`, one that answered as another service
 shows none of that answer's checks, one whose checks cannot be read (a cut-off or broken body, no `service`, or a
 `checks` that is not a map) shows `its answer could not be read (body|service|checks)`, and a plain 2xx shows
-`no named checks in its answer`. `--json` always
+`no named checks in its answer`. A demo/QA check (`synthetic: true`, or one in the `synthetic` map) is never a
+component: it keeps its own `demo/QA, not counted` line, and an answer with only such checks shows
+`only demo/QA checks in its answer, not counted`. `--json` always
 carries the same list as `ready.components` (`name`, `state`, `required`, `checkedAt`),
 `ready.componentsOmitted` and `ready.componentsUnread` (`body`, `service`, `checks` or null). Without `--checks` the table is one row per service, as before.
 

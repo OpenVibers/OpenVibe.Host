@@ -132,4 +132,34 @@ runTests([
         assert.match(out, /^live +[0-9a-f]{12} NOT READY \(503: db\) /m);
         assert.deepStrictEqual(await lines(), [`db unavailable ${at}`, `feed healthy ${at}`, `mail skipped ${at} optional`, `search degraded ${at} optional`]);
     }),
+
+    test('a demo/QA (synthetic) check is never a component: it keeps its own not-counted line, and the row is unchanged', async () => {
+        const host = scenario();
+        const now = host.exec.now();
+        const at = new Date(now - 2000).toISOString();
+        const block = (out) => {
+            const all = out.split('\n');
+            const i = all.findIndex((l) => l.startsWith('live '));
+            const below = [];
+            for (let j = i + 1; j < all.length && all[j].startsWith(' '); j++) below.push(all[j].trim().replace(/ +/g, ' '));
+            return below;
+        };
+        // One synthetic check inside `checks` (failing, named in `failed`) and one in the `synthetic` map.
+        host.http.set(LIVE, () => ({ status: 200, body: { ready: true, service: 'live', status: 'degraded', checked_at: at, failed: ['demo_seed'], degraded: ['proof'], skipped: [], checks: {
+            db: check(at), demo_seed: { ...check(at, false, 'fail'), synthetic: true },
+        }, synthetic: { proof: { status: 'pending', checked_at: at } } } }));
+        const out = (await host.cli('status', 'live', '--checks')).out;
+        assert.match(out, /^live +[0-9a-f]{12} ready /m, 'demo/QA checks never count against the service');
+        assert.deepStrictEqual(block(out), [`demo/QA, not counted: demo_seed fail at ${at}; proof pending at ${at}`, `db healthy ${at}`]);
+        const [row] = JSON.parse((await host.cli('status', 'live', '--json')).out);
+        assert.deepStrictEqual(row.ready.components.map((c) => c.name), ['db']);
+
+        // A map entry that shares a name with a real check hides nothing: that check stays a component.
+        host.http.set(LIVE, () => ({ status: 200, body: { ready: true, service: 'live', status: 'ready', checked_at: at, checks: { db: check(at) }, synthetic: { db: { status: 'ok', checked_at: at } } } }));
+        assert.deepStrictEqual(block((await host.cli('status', 'live', '--checks')).out), [`db healthy ${at}`]);
+
+        // An answer with only demo/QA checks says so, not "no named checks".
+        host.http.set(LIVE, () => ({ status: 200, body: { ready: true, service: 'live', status: 'ready', checked_at: at, checks: { demo_seed: { ...check(at, false), synthetic: true } } } }));
+        assert.deepStrictEqual(block((await host.cli('status', 'live', '--checks')).out), [`demo/QA, not counted: demo_seed ok at ${at}`, 'only demo/QA checks in its answer, not counted']);
+    }),
 ]);

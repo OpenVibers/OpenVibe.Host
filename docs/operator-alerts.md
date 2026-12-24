@@ -182,6 +182,23 @@ workers rather than adding a production-host fallback. Measure current and
 proposed placements under the same workload before claiming a gain. This
 document changes no routing, runner, or live setting.
 
+### `ovhost headroom`: today's readings decide batch work
+
+`ovhost headroom [--prometheus <url>] [--json]` reads five instant queries and the alert-rule state from the host's
+Prometheus. The queries are root disk free, 15-minute CPU busy, each service's worst event-loop `stat="p99"` over
+15 minutes, whether `DiskAlmostFull` or `MemoryLow` is firing, and which scrape targets are up. `/api/v1/rules` shows
+whether those two rules are installed and evaluating. The declared services are the inventory's scrape jobs
+(`scripts/prometheus-config.js`). It answers three lanes:
+
+| Lane | Answer |
+|---|---|
+| batch (remux, transcode, backfills) | `run` only when every reading is usable and inside its limit: disk free at least 15%, CPU at most 80%, event-loop p99 at most 0.25 s for every declared service, no disk or memory alert firing or pending (a pending `MemoryLow` means memory is below its line now). Each declared service and the node target must be up. `DiskAlmostFull` and `MemoryLow` must be installed and evaluated healthily within the last 3 minutes, because an empty firing list proves nothing without them. Otherwise `defer`, with each reason. A missing, NaN, null, empty or malformed sample (`0x1`, padded text), a required rule with no known state, a partial (warned) answer, more than one series where one is expected (a job reported twice included), a sample stamped more than 2 minutes from now (an answer that describes another moment), and an unreadable inventory all defer. A real 0 is a reading. |
+| interactive | always `serve`. It is `strained` when the slowest event loop is over its limit. Request-serving work is never moved. |
+| storage | `offload` finished media when disk free is below 20% or `DiskAlmostFull` fires, even when the CPU is busy or the rules are unverified. `keep` otherwise, and `unknown` with no disk reading. |
+
+Exit code: 0 run, 1 defer, 2 Prometheus did not answer. A batch wrapper can gate itself with `ovhost headroom && …`.
+The command only reads. It starts, stops and moves nothing, and no timer or job calls it yet.
+
 ## The path
 
 ```
