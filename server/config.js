@@ -20,6 +20,8 @@ function load(env = process.env) {
         nodeEnv,
         isProduction,
         baseUrl,
+        // Restore drills (HOST_DRILL=1): background jobs and outbound reporting stay off.
+        drill: env.HOST_DRILL === '1' || env.HOST_DRILL === 'true',
         // IndexNow (openvibe-shared/indexnow): with a key, each catalog page a pull adds or reprices is sent to search
         // engines in one batch, and the key is served at /<key>.txt. Unset: off.
         indexnow: { key: String(env.INDEXNOW_KEY || '').trim() },

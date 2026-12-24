@@ -14,6 +14,11 @@ const PAGE = 100;
 const POPULAR_RANK = `CASE p.tld ${domains.POPULAR.map((t, i) => `WHEN '${t}' THEN ${i}`).join(' ')} ELSE ${domains.POPULAR.length} END`;
 // Five years at a registrar: the first year, then four renewals (a registrar that states only one of them uses it).
 const FIVE_YEAR = '(COALESCE(p.register, p.renew) + 4 * COALESCE(p.renew, p.register))';
+// Three years at one registrar the same way: the first year and two renewals there, never one registrar's first year
+// beside another's renewal.
+const THREE_YEAR = '(COALESCE(p.register, p.renew) + 2 * COALESCE(p.renew, p.register))';
+// The prices a row of the TLD table shows, each the cheapest at any registrar and each named with its own registrar.
+const SOURCED = ['register', 'renew', 'transfer', 'three_year', 'five_year'];
 const SORTS = {
     popular: `MIN(${POPULAR_RANK}) ASC, p.tld ASC`,
     tld: 'p.tld ASC',
@@ -73,10 +78,45 @@ function createDomainStore({ store, announce = () => {} }) {
 
     const tldRow = (r) => ({
         tld: r.tld, display: domains.displayTld(r.tld), kind: domains.tldKind(r.tld), currency: r.currency,
-        register: n(r.register), renew: n(r.renew), transfer: n(r.transfer), five_year: n(r.five_year),
+        register: n(r.register), renew: n(r.renew), transfer: n(r.transfer), three_year: n(r.three_year), five_year: n(r.five_year),
         registrars: Number(r.registrars), checked_at: iso(r.checked_at),
     });
     const ACTIVE = "p.status = 'active' AND v.status = 'active'";
+    const GROUPED = `SELECT p.tld, 'USD' AS currency, MIN(p.register) AS register, MIN(p.renew) AS renew, MIN(p.transfer) AS transfer, MIN(${THREE_YEAR}) AS three_year, MIN(${FIVE_YEAR}) AS five_year, COUNT(*) AS registrars, MAX(p.checked_at) AS checked_at
+            FROM catalog_tld_prices p JOIN catalog_providers v ON v.id = p.provider_id`;
+
+    /**
+     * Each row's cheapest prices can come from different registrars, so each is named with the registrar, price list
+     * and check day it comes from (`price_sources`), and `prices_checked_at` is the oldest of those days: the row is
+     * never dated fresher than its stalest price. The prices are taken from the same read as their sources, so a list
+     * applied between the two reads cannot pair a price with the wrong registrar.
+     */
+    async function attribute(rows, registrar) {
+        if (!rows.length) return rows;
+        const args = rows.map((r) => r.tld);
+        const only = registrar ? ' AND v.slug = ?' : '';
+        if (registrar) args.push(registrar);
+        const all = await db.prepare(`SELECT p.tld, p.register, p.renew, p.transfer, ${THREE_YEAR} AS three_year, ${FIVE_YEAR} AS five_year, p.checked_at, p.source_url, v.name, v.slug
+            FROM catalog_tld_prices p JOIN catalog_providers v ON v.id = p.provider_id WHERE ${ACTIVE} AND p.currency = 'USD' AND p.tld IN (${rows.map(() => '?').join(', ')})${only}
+            ORDER BY p.checked_at DESC, v.name, p.id`).all(...args);
+        const by = new Map();
+        for (const x of all) by.set(x.tld, [...(by.get(x.tld) || []), x]);
+        return rows.map((row) => {
+            const list = by.get(row.tld);
+            if (!list) return { ...row, price_sources: null, prices_checked_at: null };
+            const out = { ...row, registrars: list.length, price_sources: {} };
+            const days = [];
+            for (const k of SOURCED) {
+                // Ties go to the most recently checked list (the read is ordered newest first).
+                const best = list.reduce((m, x) => (x[k] != null && (m == null || n(x[k]) < n(m[k])) ? x : m), null);
+                out[k] = best ? n(best[k]) : null;
+                out.price_sources[k] = best ? { registrar: best.name, registrar_slug: best.slug, source_url: best.source_url, checked_at: iso(best.checked_at) } : null;
+                if (best) days.push(Number(best.checked_at));
+            }
+            out.prices_checked_at = days.length ? iso(Math.min(...days)) : null;
+            return out;
+        });
+    }
 
     /** The TLD table: the cheapest price at any registrar for each TLD, filtered and sorted. */
     async function list(query = {}) {
@@ -99,16 +139,15 @@ function createDomainStore({ store, announce = () => {} }) {
             if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(String(query.registrar))) invalid('Invalid registrar');
             where += ' AND v.slug = ?'; args.push(query.registrar);
         }
-        const rows = await db.prepare(`SELECT p.tld, 'USD' AS currency, MIN(p.register) AS register, MIN(p.renew) AS renew, MIN(p.transfer) AS transfer, MIN(${FIVE_YEAR}) AS five_year, COUNT(*) AS registrars, MAX(p.checked_at) AS checked_at
-            FROM catalog_tld_prices p JOIN catalog_providers v ON v.id = p.provider_id WHERE ${where} GROUP BY p.tld ORDER BY ${SORTS[sort]} LIMIT ${PAGE + 1} OFFSET ${offset}`).all(...args);
-        return { tlds: rows.slice(0, PAGE).map(tldRow), next_cursor: rows.length > PAGE ? String(offset + PAGE) : null };
+        const rows = await db.prepare(`${GROUPED} WHERE ${where} GROUP BY p.tld ORDER BY ${SORTS[sort]} LIMIT ${PAGE + 1} OFFSET ${offset}`).all(...args);
+        return { tlds: await attribute(rows.slice(0, PAGE).map(tldRow), query.registrar), next_cursor: rows.length > PAGE ? String(offset + PAGE) : null };
     }
 
     /** One TLD: every registrar's price (cheapest first year first) and the latest price changes. */
     async function tld(input) {
         const t = domains.normalizeTld(String(input || ''));
         if (!t) throw new ApiError(404, 'host.catalog.not_found', 'Not a domain ending');
-        const rows = await db.prepare(`SELECT p.*, ${FIVE_YEAR} AS five_year, v.slug AS provider_slug, v.name AS provider_name, v.homepage_url, v.affiliate_url, v.affiliate_note
+        const rows = await db.prepare(`SELECT p.*, ${THREE_YEAR} AS three_year, ${FIVE_YEAR} AS five_year, v.slug AS provider_slug, v.name AS provider_name, v.homepage_url, v.affiliate_url, v.affiliate_note
             FROM catalog_tld_prices p JOIN catalog_providers v ON v.id = p.provider_id WHERE ${ACTIVE} AND p.tld = ? ORDER BY CASE WHEN p.register IS NULL OR p.register = 0 THEN 1 ELSE 0 END ASC, p.register ASC NULLS LAST, v.name, p.id`).all(t);
         const history = rows.length ? await db.prepare(`SELECT h.*, v.name AS provider_name FROM catalog_tld_price_changes h JOIN catalog_tld_prices p ON p.id = h.price_id JOIN catalog_providers v ON v.id = p.provider_id
             WHERE p.tld = ? AND ${ACTIVE} ORDER BY h.observed_at DESC`).all(t) : [];
@@ -116,13 +155,13 @@ function createDomainStore({ store, announce = () => {} }) {
         if (!data.rows.length) throw new ApiError(404, 'host.catalog.not_found', 'No registrar price is listed for this ending');
         const prices = data.rows.map((r) => ({
             registrar: r.provider_name, registrar_slug: r.provider_slug, homepage_url: r.homepage_url, affiliate_url: r.affiliate_url, affiliate_note: r.affiliate_note,
-            currency: r.currency, register: n(r.register), renew: n(r.renew), transfer: n(r.transfer), five_year: n(r.five_year),
+            currency: r.currency, register: n(r.register), renew: n(r.renew), transfer: n(r.transfer), three_year: n(r.three_year), five_year: n(r.five_year),
             source_url: r.source_url, checked_at: iso(r.checked_at), first_seen_at: iso(r.first_seen_at),
         }));
         const min = (k) => prices.reduce((m, p) => (p[k] != null && (m == null || p[k] < m) ? p[k] : m), null);
         return {
             tld: t, display: domains.displayTld(t), kind: domains.tldKind(t), currency: 'USD', prices,
-            cheapest: { register: min('register'), renew: min('renew'), transfer: min('transfer'), five_year: min('five_year') },
+            cheapest: { register: min('register'), renew: min('renew'), transfer: min('transfer'), three_year: min('three_year'), five_year: min('five_year') },
             price_trend: tldTrend(rows, data.history, store.now()), history_count: data.history.length,
             history: data.history.slice(0, 20).map((h) => ({
                 registrar: h.provider_name, observed_at: iso(h.observed_at), currency: h.currency,
@@ -145,9 +184,8 @@ function createDomainStore({ store, announce = () => {} }) {
     async function cheapest(tlds) {
         const list = [...new Set(tlds.map((x) => domains.normalizeTld(x)).filter(Boolean))].slice(0, 30);
         if (!list.length) return [];
-        const rows = await db.prepare(`SELECT p.tld, 'USD' AS currency, MIN(p.register) AS register, MIN(p.renew) AS renew, MIN(p.transfer) AS transfer, MIN(${FIVE_YEAR}) AS five_year, COUNT(*) AS registrars, MAX(p.checked_at) AS checked_at
-            FROM catalog_tld_prices p JOIN catalog_providers v ON v.id = p.provider_id WHERE ${ACTIVE} AND p.currency = 'USD' AND p.tld IN (${list.map(() => '?').join(', ')}) GROUP BY p.tld`).all(...list);
-        const by = new Map(rows.map((r) => [r.tld, tldRow(r)]));
+        const rows = await db.prepare(`${GROUPED} WHERE ${ACTIVE} AND p.currency = 'USD' AND p.tld IN (${list.map(() => '?').join(', ')}) GROUP BY p.tld`).all(...list);
+        const by = new Map((await attribute(rows.map(tldRow))).map((r) => [r.tld, r]));
         return list.filter((t) => by.has(t)).map((t) => by.get(t));
     }
 

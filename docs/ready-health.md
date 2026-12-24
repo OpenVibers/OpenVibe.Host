@@ -109,6 +109,16 @@ included.
 A skipped optional check is not `degraded`: it is listed under `skipped` in `--json`, and the service
 still reads `ready` when another check passed. A time up to 60 seconds ahead (clock skew) counts as fresh.
 
+A check the service marks `synthetic: true` (demo or QA data, a routing proof), or lists in the body's
+`synthetic` map (name -> result, where `openvibe-shared/ready` puts such checks, never in `checks`), gets its
+own line under the service, `demo/QA, not counted: demo_seed fail at <time>` (`pending` while its first run
+has not finished), and never counts: it is not the check that
+passed, it does not make the service degraded, stale, unverified or not ready, and its name leaves the
+`failed`, `degraded` and `skipped` lists (`--json` lists it under `synthetic` with its status and time). A
+`synthetic` that is not `true`/`false` is `UNVERIFIED(checks)`; a `synthetic` map that is not a map of named
+results, or names a check that is also in `checks`, is `UNVERIFIED(synthetic)` and hides nothing. The HTTP answer stays the service's own:
+a 503 is not ready here and for deploys, so keep a synthetic check optional (`required: false`).
+
 `--json` adds `state`, `checkedAt` (the service's time, rewritten as ISO 8601 UTC; a time in any other
 form is dropped), `observedAt` (when ovhost asked), the check names, `unverified` (what could not be
 checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
@@ -132,7 +142,8 @@ adapter in the check's `detail.store`. This is shown beside readiness and does n
 | `store=unknown` | the readiness answer cannot be used (no answer, another service's, not ready, unverified or stale): never read as PostgreSQL |
 | `store=unchecked` | a database is declared but no `ready.url` |
 
-A failed, skipped or old check never counts, even when it names `postgresql`. Only the `store` word is
+A failed, skipped or old check never counts, even when it names `postgresql`, and neither does a synthetic
+(demo/QA) check, whatever store it names. Only the `store` word is
 read; a word that is not a plain name shows as `other`. `--json` carries it as `datastore`: `state`,
 `declared` (the inventory's database names), `stores`, the `checks` that named them, and `reason`. A
 service with no declared database has `datastore: null`. It does not say that the database named is the

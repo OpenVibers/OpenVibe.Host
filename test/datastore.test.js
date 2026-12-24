@@ -80,6 +80,20 @@ runTests([
         assert.match((await host.cli('status', 'live')).out, /^live .* store=unknown/m);
     }),
 
+    test('a synthetic (demo/QA) check never says which store serves, whatever store it names', async () => {
+        const { host, db, body, answer, live } = setup();
+        // The demo seed reads PostgreSQL but the real check names no store: still only configured.
+        answer(200, body({ db: db(undefined), demo_seed: { ...db('postgresql', { required: false }), synthetic: true } }));
+        const demo = await live();
+        assert.deepStrictEqual([demo.ready.state, demo.ready.synthetic.map((c) => c.name), demo.datastore.state, demo.datastore.checks], ['ready', ['demo_seed'], 'unreported', []]);
+        const text = (await host.cli('status', 'live')).out;
+        assert.match(text, /^live .* store=unreported/m);
+        assert.match(text, /^ +demo\/QA, not counted: demo_seed ok at /m);
+        // A demo check on an embedded store does not make the real PostgreSQL answer a fallback.
+        answer(200, body({ db: db('postgresql'), demo_seed: { ...db('pglite', { required: false }), synthetic: true } }));
+        assert.deepStrictEqual([(await live()).datastore.state, (await live()).datastore.stores], ['native', ['postgresql']]);
+    }),
+
     test('a store word that is not a plain name is shown as other; a service without a database has no store field', async () => {
         const { host, db, body, answer, live } = setup();
         answer(200, body({ db: db('\u001b[2Jpostgresql') }));
