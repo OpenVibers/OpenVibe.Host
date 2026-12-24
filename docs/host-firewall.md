@@ -63,7 +63,8 @@ before the deadline.
   modes, and which were absent), `ufw status verbose` and whether ufw was active to
   `<stateDir>/firewall/pending.json` (root only), arms `ovhost-firewall-rollback-<id>.timer` (`systemd-run
   --on-active=<confirmSeconds> --on-unit-active=60s`, the service bounded by `RuntimeMaxSec=120`, running
-  `ovhost firewall rollback --id <id>`), and only then runs the ufw commands.
+  `ovhost firewall rollback --id <id> --inventory <the inventory apply loaded>`: the timer has systemd's clean
+  environment, so an `OVHOST_INVENTORY` choice would otherwise be lost), and only then runs the ufw commands.
 - One change is one revision: `<id>` is the time, the policy's hash and a random part. It stays only when
   - `ufw status verbose` read back is that revision: active, its defaults, exactly its rules, management access kept;
   - `verify` then exits 0 (reached from outside). Exit 1 means refused; anything else means the observer itself
@@ -74,6 +75,11 @@ before the deadline.
   operator) to create `<stateDir>/firewall/decision-<id>.json`. The loser follows it: a timer that fires during the
   check wins, and apply then reports the rules restored (exit 3), never "applied"; a timer that fires after `keep`
   stops itself. A timer only ever touches its own `<id>`.
+- Deciding and what follows (record, restore, drop the snapshot) run one at a time under
+  `<stateDir>/firewall/decide.lock` (a kernel flock, freed when its holder dies; waited for up to 60 s): a timer
+  that fires while apply restores waits and then finds nothing pending, instead of interleaving its ufw commands and
+  recording a failure for rules that came back. A timer that finds a kept snapshot (apply was lost after deciding
+  `keep`) records the change as applied and clears the pending gauge. `rollback` runs as root only.
 - Restoring puts every saved file back with its mode, removes the ones that did not exist, brings ufw back to its
   old state (`ufw --force enable` when it was active but is not now: `ufw reload` skips an inactive firewall) and
   reads back: `ufw status verbose` must be what it was before. Then exit 3.

@@ -24,9 +24,9 @@ const rules = (incoming, outgoing, rows) => JSON.stringify({ incoming, outgoing,
 const OLD_INACTIVE = rules('deny', 'allow', [['22', 'tcp', 'any']]);
 const OLD_ACTIVE = rules('deny', 'allow', [['22', 'tcp', 'any'], ['443', 'tcp', 'any']]);
 
-function cli(host, argv, { exec = host.exec } = {}) {
+function cli(host, argv, { exec = host.exec, env = {} } = {}) {
     const lines = [];
-    return main(argv, { exec, out: (s) => lines.push(s), env: {}, selfPath: SELF })
+    return main(argv, { exec, out: (s) => lines.push(s), env, selfPath: SELF })
         .then((code) => ({ code, out: lines.join('\n') }));
 }
 
@@ -103,6 +103,43 @@ const json = (host, p) => JSON.parse(host.read(p));
 const fireTimer = (host, run) => cli(host, run.argv.slice(1));
 /** An executor that does `before` the moment the outside check starts (the timer firing during it, say). */
 const duringCheck = (host, before) => ({ ...host.exec, run: async (cmd, args, opts) => { if (cmd === PROBE) await before(); return host.exec.run(cmd, args, opts); } });
+/**
+ * An apply session that is lost at `where(cmd, args)` (its SSH cut by the new rules, say): that call never
+ * returns. `reached` resolves when it got there. A lost process's flock is freed by the kernel, so its lock is
+ * nobody's.
+ */
+function lostAt(host, { run = () => false, write = () => false } = {}) {
+    let arrived;
+    const reached = new Promise((resolve) => { arrived = resolve; });
+    const never = () => { arrived(); return new Promise(() => {}); };
+    const exec = {
+        ...host.exec,
+        run: (cmd, args, opts) => (run(cmd, args) ? never() : host.exec.run(cmd, args, opts)),
+        writeFile: (p, ...rest) => (write(p) ? never() : host.exec.writeFile(p, ...rest)),
+        acquireDeployLock: async () => ({ release: async () => {} }),
+    };
+    return { exec, reached };
+}
+/**
+ * Real ufw: enable, disable and reload rebuild the chains over several moments, and another ufw run meanwhile
+ * fails (the xtables lock) or reads half-built chains. Both callers share this executor.
+ */
+function slowUfw(host) {
+    let busy = false;
+    return {
+        ...host.exec,
+        run: async (cmd, args, opts) => {
+            if (cmd !== 'ufw') return host.exec.run(cmd, args, opts);
+            if (busy) return { code: 1, signal: null, stdout: '', stderr: 'Another app is currently holding the xtables lock' };
+            if (!['enable', 'disable', 'reload'].includes(args[args.length - 1])) return host.exec.run(cmd, args, opts);
+            busy = true;
+            try {
+                for (let i = 0; i < 5; i += 1) await new Promise(setImmediate);
+                return await host.exec.run(cmd, args, opts);
+            } finally { busy = false; }
+        },
+    };
+}
 
 runTests([
     test('check refuses a policy that drops SSH, or keeps it only for an undeclared source', async () => {
@@ -182,7 +219,7 @@ runTests([
         const run = host.systemdRuns[0];
         const id = run.unit.replace(/^ovhost-firewall-rollback-/, '');
         assert.match(id, /^\d{8}T\d{6}-[0-9a-f]{8}-[0-9a-f]{8}$/);
-        assert.deepStrictEqual(run.argv, [SELF, 'firewall', 'rollback', '--id', id], 'the timer restores only its own revision');
+        assert.deepStrictEqual(run.argv, [SELF, 'firewall', 'rollback', '--id', id, '--inventory', '/etc/openvibe/host.json'], 'the timer restores only its own revision, from the inventory apply used');
         assert.ok(run.props.includes('RuntimeMaxSec=120'), 'the rollback unit is bounded');
         const arm = host.calls.find((c) => c.cmd === 'systemd-run');
         assert.ok(arm.args.includes('--on-active=180s') && arm.args.includes('--on-unit-active=60s'), 'armed for the deadline, then retried every minute');
@@ -349,5 +386,68 @@ runTests([
         assert.strictEqual(json(host, `${STATE}/last.json`).outcome, 'rolled back');
         assert.strictEqual((await cli(host, ['firewall', 'status'])).code, 0);
         assert.strictEqual((await cli(host, ['firewall', 'rollback'])).out, 'firewall: nothing pending');
+    }),
+
+    test('lost-session: the timer restores from the inventory OVHOST_INVENTORY chose, though systemd gives it no environment', async () => {
+        const host = setup();
+        const doc = JSON.parse(host.read('/etc/openvibe/host.json'));
+        doc.stateDir = '/var/lib/openvibe-host-b';
+        host.put('/etc/openvibe/host-b.json', JSON.stringify(doc), { mode: 0o640, owner: 'root' });
+        policy(host, GOOD);
+        // The new rules cut the session while the check runs: apply never hears back.
+        const lost = lostAt(host, { run: (cmd) => cmd === PROBE });
+        cli(host, ['firewall', 'apply', POLICY], { exec: lost.exec, env: { OVHOST_INVENTORY: '/etc/openvibe/host-b.json' } });
+        await lost.reached;
+        assert.notStrictEqual(host.read('/var/lib/openvibe-host-b/firewall/pending.json'), null, 'the snapshot is under the chosen stateDir');
+        const run = host.systemdRuns[0];
+        assert.deepStrictEqual(run.argv.slice(-2), ['--inventory', '/etc/openvibe/host-b.json'], 'the timer is told the inventory apply used');
+        const t = await fireTimer(host, run);
+        assert.strictEqual(t.code, 0, t.out);
+        assert.match(t.out, /previous rules restored/);
+        assert.strictEqual(host.ufw.active, false);
+        assert.strictEqual(host.read('/etc/ufw/user.rules'), OLD_INACTIVE);
+        assert.strictEqual(host.read('/var/lib/openvibe-host-b/firewall/pending.json'), null);
+    }),
+
+    test('lost-session: apply lost right after it decided keep; the timer records the kept change and clears the pending gauge', async () => {
+        const host = setup();
+        policy(host, GOOD);
+        const lost = lostAt(host, { write: (p) => p === `${STATE}/last.json` });
+        cli(host, ['firewall', 'apply', POLICY], { exec: lost.exec });
+        await lost.reached;
+        const run = host.systemdRuns[0];
+        const id = run.unit.replace(/^ovhost-firewall-rollback-/, '');
+        assert.strictEqual(json(host, `${STATE}/decision-${id}.json`).decision, 'keep');
+        assert.match(host.read(METRICS), /^openvibe_firewall_change_pending 1$/m);
+        const t = await fireTimer(host, run);
+        assert.strictEqual(t.code, 0, t.out);
+        assert.match(t.out, /verified and kept/);
+        assert.deepStrictEqual(loadedRows(host), ['22/tcp/any', '80/tcp/any', '49152:65535/udp/any'], 'the kept rules stay');
+        assert.strictEqual(host.read(PENDING), null);
+        const last = JSON.parse(host.read(`${STATE}/last.json`) || 'null');
+        assert.ok(last && last.outcome === 'applied' && last.id === id, `last.json records the kept change: ${JSON.stringify(last)}`);
+        assert.match(host.read(METRICS), /^openvibe_firewall_change_pending 0$/m, 'nothing is pending any more');
+        assert.match(host.read(`${STATE}/history.jsonl`), new RegExp(`"outcome":"applied","id":"${id}"`));
+    }),
+
+    test('two-at-once: the timer firing while apply restores waits for it, and nobody records a failure for rules that came back', async () => {
+        const host = setup({ probe: 1 });
+        policy(host, GOOD);
+        const shared = slowUfw(host);
+        let timer = null;
+        // apply's restore is turning ufw off again when the deadline passes and the timer starts.
+        const exec = { ...shared, run: (cmd, args, opts) => { if (cmd === 'ufw' && args[0] === 'disable' && !timer) timer = cli(host, host.systemdRuns[0].argv.slice(1), { exec: shared }); return shared.run(cmd, args, opts); } };
+        const r = await cli(host, ['firewall', 'apply', POLICY], { exec });
+        assert.ok(timer, 'the timer ran during the restore');
+        const t = await timer;
+        assert.strictEqual(r.code, 3, r.out);
+        assert.strictEqual(t.code, 0, t.out);
+        assert.doesNotMatch(t.out, /MANUAL INTERVENTION/);
+        assert.strictEqual(host.ufw.active, false);
+        assert.strictEqual(host.read('/etc/ufw/user.rules'), OLD_INACTIVE);
+        assert.doesNotMatch(host.read(`${STATE}/history.jsonl`), /restore failed/, 'no failure is recorded');
+        assert.strictEqual(json(host, `${STATE}/last.json`).outcome, 'rolled back');
+        assert.match(host.read(METRICS), /^openvibe_firewall_restore_failed 0$/m);
+        assert.strictEqual(host.read(PENDING), null);
     }),
 ]);
