@@ -65,6 +65,19 @@ the others — reaches `/etc/prometheus/rules/openvibe.yml`.
 
 All three travel the usual path ([operator-alerts.md](operator-alerts.md)).
 
+`deploy/prometheus/openvibe-rules.test.yml` holds promtool unit tests for this alert: a service degraded
+for an hour opens one ticket (not at 59 minutes, and it clears once the service reads healthy), and a
+probe that stopped leaves an old degraded file that never fires it (`OpenVibeServiceReadyMissed` pages
+instead). From a checkout:
+
+```bash
+promtool check rules deploy/prometheus/openvibe-rules.yml
+promtool test rules deploy/prometheus/openvibe-rules.test.yml
+```
+
+CI runs both with a pinned promtool (`scripts/promtool.sh`), plus two broken copies of the rule that
+each case must catch (`test/prometheus-rules-promtool.test.js`). The test file is not copied to the host.
+
 ## Install (once)
 
 ```bash
@@ -123,8 +136,31 @@ a 503 is not ready here and for deploys, so keep a synthetic check optional (`re
 form is dropped), `observedAt` (when ovhost asked), the check names, `unverified` (what could not be
 checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
 `STALE`: a 2xx the body does not contradict, bound to this service, with evidence that can be checked.
-It shows only check names and times, never a check's detail or error text. A degraded or stale service
+It shows only check names and times, never a check's detail or error text (the one exception is the
+store word below). A degraded or stale service
 says nothing about any other service.
+
+### Which store answered
+
+A PostgreSQL database in the inventory says what is configured, not what the running process uses. For
+each service whose entry declares one, `ovhost status` adds the store that the service's own readiness
+query says answered: openvibe-sdk's `db.ready()` runs `SELECT 1` on the serving handle and names its
+adapter in the check's `detail.store`. This is shown beside readiness and does not change it:
+
+| Shown | Means |
+|---|---|
+| `store=postgresql` | every passing, fresh check that names a store names `postgresql` |
+| `STORE=PGLITE(not ov_live)` | a passing, fresh check names another store (the embedded development database, SQLite, ...): the declared database is not the one serving |
+| `store=unreported` | the service answered for itself, but no passing, fresh check names a store (an older release, or a readiness route without one): configured only |
+| `store=unknown` | the readiness answer cannot be used (no answer, another service's, not ready, unverified or stale): never read as PostgreSQL |
+| `store=unchecked` | a database is declared but no `ready.url` |
+
+A failed, skipped or old check never counts, even when it names `postgresql`, and neither does a synthetic
+(demo/QA) check, whatever store it names. Only the `store` word is
+read; a word that is not a plain name shows as `other`. `--json` carries it as `datastore`: `state`,
+`declared` (the inventory's database names), `stores`, the `checks` that named them, and `reason`. A
+service with no declared database has `datastore: null`. It does not say that the database named is the
+declared one, or that writes, workers, Valkey or object storage work.
 
 ## What it cannot see
 
