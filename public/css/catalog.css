@@ -42,7 +42,7 @@
 .hc-table td[data-label="Provider"] a { color: var(--hs-fg); text-decoration: none; font-weight: 500; }
 .hc-table td[data-label="Provider"] a:hover { color: var(--hs-accent); text-decoration: underline; }
 .hc-n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.hc-kind { display: block; font-size: 12px; font-weight: 400; color: var(--hs-muted); }
+.hc-kind, .hd-at { display: block; font-size: 12px; font-weight: 400; color: var(--hs-muted); }
 .hc-price { font-weight: 700; font-size: 15px; color: var(--hs-fg); }
 .hc-per { color: var(--hs-muted); font-size: 12px; margin-left: 1px; }
 /* The term a price is quoted for, when it is not month to month (market outcome 1). */
