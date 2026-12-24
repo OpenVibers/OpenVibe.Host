@@ -504,6 +504,44 @@ runTests([
         }
         assert.ok(!/check="media"\} 1$/m.test(lines.filter((l) => !l.includes('service="current"') && !l.includes('service="mixed"')).join('\n')), 'no other service names media');
     }),
+    test('merge with main\'s synthetic rule: a demo/QA check never writes a degraded line and never keeps a service from ready', async () => {
+        const fresh = new Date().toISOString();
+        const db = { status: 'ok', required: true };
+        const failedMedia = { status: 'fail', required: false };
+        const demo = { status: 'fail', required: false, synthetic: true, error: 'demo-secret-detail' };
+        const bodies = {
+            // Only a synthetic check is listed: not degraded (lib/ready-state.js, #671), so no line beyond ready 1.
+            demoonly: readyBody('demoonly', fresh, { degraded: ['demo'], checks: { db, demo } }),
+            // A synthetic check beside a real one: the real one is named, the synthetic one is neither named
+            // nor read as unconfirmed evidence (_unverified).
+            demobeside: readyBody('demobeside', fresh, { degraded: ['demo', 'media'], checks: { db, media: failedMedia, demo } }),
+            // A `synthetic` map that is not a map of named results is unverified and hides nothing.
+            badmap: readyBody('badmap', fresh, { degraded: ['media'], checks: { db, media: failedMedia }, synthetic: 'demo' }),
+        };
+        const servers = {};
+        for (const [id, body] of Object.entries(bodies)) servers[id] = await jsonService(200, body);
+        // openvibe-shared/ready itself: the failing synthetic check goes to its own map, never `degraded`.
+        servers.cam = await sharedService('cam', [
+            { name: 'db', check: async () => true },
+            { name: 'media', required: false, check: async () => { throw new Error('media-secret-detail'); } },
+            { name: 'demo', synthetic: true, check: async () => { throw new Error('demo-secret-detail'); } },
+        ]);
+        const dir = base();
+        const textfile = textfileDir(dir);
+        const r = await run(inventoryFile(dir, Object.fromEntries(Object.keys(servers).map((id) => [id, { ready: { url: originOf(servers[id]) } }]))), textfile);
+        for (const s of Object.values(servers)) s.close();
+        assert.strictEqual(r.status, 0, r.stderr);
+        const lines = r.stdout.trim().split('\n');
+        assert.strictEqual(lines.filter((l) => /^openvibe_service_ready\{.*\} 1$/.test(l)).length, 4, 'every 2xx is still ready 1');
+        assert.deepStrictEqual(lines.filter((l) => l.startsWith('openvibe_service_ready_state') || l.startsWith('openvibe_service_degraded')), [
+            'openvibe_service_ready_state{service="badmap",state="unverified"} 1',
+            'openvibe_service_ready_state{service="cam",state="degraded"} 1',
+            'openvibe_service_degraded{service="cam",check="media"} 1',
+            'openvibe_service_ready_state{service="demobeside",state="degraded"} 1',
+            'openvibe_service_degraded{service="demobeside",check="media"} 1',
+        ], 'a synthetic check is never a degraded component, and alone it leaves the service ready');
+        assert.ok(!/check="demo"|secret-detail/.test(prom(textfile) + r.stdout + r.stderr), 'no synthetic name or detail text is written');
+    }),
     test('all 2xx exits 0, a service without a ready URL is skipped, and the file is replaced in one rename', async () => {
         const live = await service(200);
         const blog = await service(204);
