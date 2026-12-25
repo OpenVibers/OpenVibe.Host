@@ -94,6 +94,23 @@ runTests([
         assert.deepStrictEqual([(await live()).datastore.state, (await live()).datastore.stores], ['native', ['postgresql']]);
     }),
 
+    test('the store comes from the body bound by readyIdentity: the ready.service alias reads it, the bare id or another service does not', async () => {
+        const { host, db, body, answer } = setup();
+        // Live calls itself live-web: until the inventory says so, its body is another service's, so the store is unknown.
+        answer(200, body({ db: db('postgresql') }, { service: 'live-web' }));
+        const ctx = host.ctx();
+        const [unbound] = await status(ctx, ['live']);
+        assert.deepStrictEqual([unbound.ready.state, unbound.datastore.state, unbound.datastore.reason], ['wrong_service', 'unknown', 'readiness wrong_service']);
+        // With ready.service the same body is Live's own, so its store counts.
+        ctx.inv.services.live.ready.service = 'live-web';
+        const [bound] = await status(ctx, ['live']);
+        assert.deepStrictEqual([bound.ready.state, bound.datastore.state, bound.datastore.stores], ['ready', 'native', ['postgresql']]);
+        // Under the alias, a body naming the inventory id is not Live's own answer any more.
+        answer(200, body({ db: db('postgresql') }));
+        const [byId] = await status(ctx, ['live']);
+        assert.deepStrictEqual([byId.ready.state, byId.datastore.state], ['wrong_service', 'unknown']);
+    }),
+
     test('a store word that is not a plain name is shown as other; a service without a database has no store field', async () => {
         const { host, db, body, answer, live } = setup();
         answer(200, body({ db: db('\u001b[2Jpostgresql') }));

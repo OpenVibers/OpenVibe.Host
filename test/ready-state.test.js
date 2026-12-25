@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { scenario, test, runTests } = require('./helpers');
-const { readyState: rawReadyState, readyLabel, syntheticLine, STALE_SECONDS, SKEW_SECONDS } = require('../lib/ready-state');
+const { readyState: rawReadyState, readyLabel, readyIdentity, syntheticLine, STALE_SECONDS, SKEW_SECONDS } = require('../lib/ready-state');
 const { normalise } = require('../lib/inventory');
 const { status } = require('../lib/commands/status');
 
@@ -18,7 +18,7 @@ const check = (at, required = true, status = 'ok') => ({ status, required, check
 runTests([
     test('healthy, optional degraded, stale, not ready and unreachable answers each get their own state', () => {
         const healthy = readyState(ok({ ready: true, status: 'ready', checked_at: ago(1), failed: [], degraded: [], skipped: [], checks: { db: check(ago(1)) } }), { nowMs: NOW });
-        assert.deepStrictEqual(healthy, { state: 'ready', checkedAt: ago(1), failed: [], degraded: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: null });
+        assert.deepStrictEqual(healthy, { state: 'ready', checkedAt: ago(1), failed: [], degraded: [], unconfirmed: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: null });
 
         const degraded = readyState(ok({ status: 'degraded', checked_at: ago(1), degraded: ['media'], skipped: [], checks: { db: check(ago(1)), media: check(ago(1), false, 'fail') } }), { nowMs: NOW });
         assert.strictEqual(degraded.state, 'degraded');
@@ -49,12 +49,51 @@ runTests([
     test('a plain 2xx stays ready; odd names, times and text from the body are never repeated', () => {
         assert.strictEqual(readyState({ ok: true, status: 200, body: 'OK' }, { nowMs: NOW }).state, 'ready');
         assert.strictEqual(readyState({ ok: true, status: 204, body: '' }, { nowMs: NOW }).state, 'ready');
-        const odd = readyState(ok({ status: 'degraded', checked_at: ago(1), degraded: ['media', '<script>', 'x y', 7], error: 'postgres://u:p@db', checks: { db: check(ago(1)) } }), { nowMs: NOW });
-        assert.deepStrictEqual(odd, { state: 'degraded', checkedAt: ago(1), failed: [], degraded: ['media'], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: null });
+        const odd = readyState(ok({ status: 'degraded', checked_at: ago(1), degraded: ['media', '<script>', 'x y', 7], error: 'postgres://u:p@db', checks: { db: check(ago(1)), media: check(ago(1), false, 'fail') } }), { nowMs: NOW });
+        assert.deepStrictEqual(odd, { state: 'degraded', checkedAt: ago(1), failed: [], degraded: ['media'], unconfirmed: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: null });
         const badCheck = readyState(ok({ status: 'ready', checked_at: ago(1), checks: { db: check(ago(1)), 'Bad Name': check(ago(99999)) } }), { nowMs: NOW });
         assert.deepStrictEqual([badCheck.state, badCheck.unverified, readyLabel(badCheck)], ['unverified', ['checks'], 'UNVERIFIED(checks)']);
     }),
 
+    test('component-evidence: a fresh answer names a degraded check only with its own fresh evidence that agrees with the list', async () => {
+        const base = { ready: true, status: 'degraded', checked_at: ago(1), failed: [], degraded: ['media'], skipped: [] };
+        const st = (checks, over = {}) => { const r = readyState(ok({ ...base, checks, ...over }), { nowMs: NOW }); return [r.state, r.degraded, readyLabel(r)]; };
+        const db = check(ago(1));
+        // Current evidence: named.
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'fail') }), ['degraded', ['media'], 'degraded(media)']);
+        assert.deepStrictEqual(st({ db, cache: check(ago(1), true, 'skipped') }, { degraded: ['cache'], skipped: ['cache'] }), ['degraded', ['cache'], 'degraded(cache)']);
+        // Stale, missing or contradictory evidence for the optional check: still degraded, nothing named.
+        const none = ['degraded', [], 'degraded(unverified)'];
+        assert.deepStrictEqual(st({ db, media: check(ago(STALE_SECONDS + 5), false, 'fail') }), none, 'stale');
+        assert.deepStrictEqual(st({ db, media: check(new Date(NOW + (SKEW_SECONDS + 5) * 1000).toISOString(), false, 'fail') }), none, 'ahead of the clock');
+        assert.deepStrictEqual(st({ db, media: { status: 'fail', required: false } }), none, 'no time');
+        assert.deepStrictEqual(st({ db, media: check('yesterday', false, 'fail') }), none, 'no usable time');
+        assert.deepStrictEqual(st({ db }), none, 'no entry');
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false) }), none, 'listed, but its check passed');
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'skipped') }), none, 'listed, but its optional check was skipped');
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'fail') }, { status: 'ready', degraded: [] }), none, 'its check failed, but the list leaves it out');
+        assert.deepStrictEqual(st({ db, media: { required: false, checked_at: ago(1) } }), none, 'listed and fresh, but its check states no status');
+        assert.deepStrictEqual(st({ db, media: check(ago(1), false, 'fail') }, { degraded: undefined }), none, 'its check failed, but the body has no degraded list');
+        assert.deepStrictEqual(st({ db, cache: { status: 'skipped', checked_at: ago(1) } }, { degraded: ['cache'], skipped: ['cache'] }), none, 'listed and skipped, but not stated required');
+        // One check's evidence is current, another's is not: the first is named, and the second is not dropped but
+        // shown as unverified, as when it is the only one.
+        const mixed = readyState(ok({ ...base, degraded: ['cache', 'media'], checks: { db, media: check(ago(1), false, 'fail'), cache: check(ago(STALE_SECONDS + 5), false, 'fail') } }), { nowMs: NOW });
+        assert.deepStrictEqual([mixed.state, mixed.degraded, mixed.unconfirmed, readyLabel(mixed)], ['degraded', ['media'], ['cache'], 'degraded(media,unverified)'], 'one current, one stale');
+        assert.deepStrictEqual(readyState(ok({ ...base, checks: { db, media: check(ago(1), false, 'fail') } }), { nowMs: NOW }).unconfirmed, [], 'all current: nothing unconfirmed');
+
+        // ovhost status shows the same, read at the time the answer completed.
+        const host = scenario();
+        const now = host.exec.now();
+        const at = (s) => new Date(now - s * 1000).toISOString();
+        host.http.set('http://127.0.0.1:3000/api/ready', () => ({ status: 200, body: { ...base, service: 'live', checked_at: at(1), checks: { db: check(at(1)), media: check(at(STALE_SECONDS * 2), false, 'fail') } } }));
+        const r = await host.cli('status', 'live');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.match(r.out, /^live +[0-9a-f]{12} degraded\(unverified\) /m);
+        assert.doesNotMatch(r.out, /degraded\(media\)/, 'stale evidence is not today\'s degraded media');
+        host.http.set('http://127.0.0.1:3000/api/ready', () => ({ status: 200, body: { ...base, service: 'live', checked_at: at(1), degraded: ['cache', 'media'], checks: { db: check(at(1)), media: check(at(1), false, 'fail'), cache: check(at(STALE_SECONDS * 2), false, 'fail') } } }));
+        const mixedStatus = await host.cli('status', 'live');
+        assert.match(mixedStatus.out, /^live +[0-9a-f]{12} degraded\(media,unverified\) /m, 'a stale cache beside a current media is not dropped');
+    }),
     test('ovhost status names one service degraded and one stale without marking any other service', async () => {
         const host = scenario();
         const now = host.exec.now();
@@ -137,7 +176,7 @@ runTests([
     test('point 1: a structured answer is bound to the service asked; another service never supplies its readiness or failures', () => {
         const chatHealthy = { ok: true, status: 200, body: JSON.stringify({ ready: true, service: 'chat', status: 'ready', checked_at: ago(1), failed: [], degraded: [], skipped: [], checks: { db: check(ago(1)) } }) };
         const asLive = rawReadyState(chatHealthy, { nowMs: NOW, service: 'live' });
-        assert.deepStrictEqual(asLive, { state: 'wrong_service', checkedAt: null, failed: [], degraded: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: 'chat' });
+        assert.deepStrictEqual(asLive, { state: 'wrong_service', checkedAt: null, failed: [], degraded: [], unconfirmed: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: 'chat' });
         assert.strictEqual(readyLabel(asLive), 'NOT READY (answered as chat)');
         // The same answer is the asking service's own when the ids match.
         assert.strictEqual(rawReadyState(chatHealthy, { nowMs: NOW, service: 'chat' }).state, 'ready');
@@ -189,6 +228,19 @@ runTests([
         assert.throws(() => normalise({ services: { x: { ...base, ready: { ...base.ready, service: 'Bad Id\n' } } } }), /ready\.service/);
     }),
 
+    test('review: one identity rule for ovhost status and ready-health.sh: the id, the ready.service alias, never an invalid alias', () => {
+        assert.strictEqual(readyIdentity('gallery', { url: 'http://127.0.0.1:1/' }), 'gallery');
+        assert.strictEqual(readyIdentity('gallery', { url: 'http://127.0.0.1:1/', service: 'openvibe-gallery' }), 'openvibe-gallery');
+        const base = { repo: '/opt/x', owner: 'ubuntu', ready: { url: 'http://127.0.0.1:1/api/ready' } };
+        // What the inventory refuses as ready.service, the raw reader (ready-health.sh) trusts no body for.
+        for (const bad of ['', 'Bad Id\n', 'Gallery', 7, true, {}]) {
+            assert.strictEqual(readyIdentity('gallery', { service: bad }), null, JSON.stringify(bad));
+            assert.throws(() => normalise({ services: { x: { ...base, ready: { ...base.ready, service: bad } } } }), /ready\.service/, JSON.stringify(bad));
+        }
+        const status = fs.readFileSync(path.join(__dirname, '..', 'lib', 'commands', 'status.js'), 'utf8');
+        assert.match(status, /service: readyIdentity\(svc\.id, svc\.ready\)/, 'ovhost status binds through the same rule');
+        assert.match(fs.readFileSync(path.join(__dirname, '..', 'deploy', 'scripts', 'ready-health.sh'), 'utf8'), /readyIdentity\(id, svc\.ready\)/);
+    }),
     test('point 2: a 2xx that says it is not ready, or whose structured evidence cannot be checked, is never ready', () => {
         const label = (r) => readyLabel({ ...r, status: 200 });
         // The body contradicts the status code: not ready, with the failed required checks it names or shows.
@@ -200,9 +252,9 @@ runTests([
         assert.deepStrictEqual([listed.state, listed.failed], ['not_ready', ['db']]);
         assert.strictEqual(readyState({ ok: true, status: 200, body: '{"ready":false}' }, { nowMs: NOW }).state, 'not_ready');
         assert.strictEqual(readyState({ ok: true, status: 200, body: '{"status":"not_ready"}' }, { nowMs: NOW }).state, 'not_ready');
-        // A failed optional check the body did not list is still degraded, not green.
+        // A failed optional check the body did not list is still degraded, not green; the contradiction names no check.
         const optional = readyState(ok({ status: 'ready', checked_at: ago(1), degraded: [], checks: { db: check(ago(1)), media: check(ago(1), false, 'fail') } }), { nowMs: NOW });
-        assert.deepStrictEqual([optional.state, optional.degraded], ['degraded', ['media']]);
+        assert.deepStrictEqual([optional.state, optional.degraded, readyLabel(optional)], ['degraded', [], 'degraded(unverified)']);
 
         // Structured evidence without a usable body or time.
         const un = (probe) => { const r = readyState(probe, { nowMs: NOW }); return [r.state, r.unverified]; };
@@ -249,7 +301,7 @@ runTests([
         const asked = computer.ready.service || 'computer';
         const health = (body) => rawReadyState({ ok: true, status: 200, body: JSON.stringify(body) }, { nowMs: NOW, service: asked });
         const legacy = health({ status: 'ok', service: 'openvibe-computer', version: '0.9.0' });
-        assert.deepStrictEqual(legacy, { state: 'ready', checkedAt: null, failed: [], degraded: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: null });
+        assert.deepStrictEqual(legacy, { state: 'ready', checkedAt: null, failed: [], degraded: [], unconfirmed: [], skipped: [], stale: [], unverified: [], synthetic: [], answeredAs: null });
         assert.strictEqual(readyLabel(legacy), 'ready');
         assert.strictEqual(health({ status: 'ok', service: 'computer' }).state, 'ready');
         assert.strictEqual(health({ status: 'degraded', service: 'openvibe-computer' }).state, 'wrong_service', 'a readiness status under a legacy name is not Computer\'s readiness');
