@@ -18,6 +18,8 @@ Environment=OVHOST_INVENTORY=/etc/openvibe/host.json
 Nice=19
 CPUWeight=10
 IOSchedulingClass=idle
-TimeoutStartSec=30min
+# A whole pass takes 28 to 30 minutes at this priority (12-22 to 12-25) and grows with every page: 30min cut one
+# pass in four short. The timer starts one every six hours.
+TimeoutStartSec=60min
 PrivateTmp=true
 ProtectSystem=full
