@@ -199,6 +199,28 @@ whether those two rules are installed and evaluating. The declared services are 
 Exit code: 0 run, 1 defer, 2 Prometheus did not answer. A batch wrapper can gate itself with `ovhost headroom && …`.
 The command only reads. It starts, stops and moves nothing, and no timer or job calls it yet.
 
+### `ovhost headroom-proof`: seven matched days before and after a change
+
+`ovhost headroom-proof --change <iso> [--prometheus <url>] [--json]` is the dated proof that a change helped or did
+not. Use it around a change such as the day the headroom gate went on, or the day an approved synthetic load began.
+It reads the seven days before the change and the seven after it, and pairs each day after with the day exactly seven
+days earlier, so each pair has the same weekday and the same hours. Each day has four readings, all built on
+`ovhost headroom`'s own queries:
+
+| Reading | Per day |
+|---|---|
+| CPU busy | the mean of the 15-minute busy share |
+| event loop | the worst service's p99, at its worst point in the day |
+| disk alarm | the minutes the root disk was below `DiskAlmostFull`'s 15% line, counted from node_exporter, so a missing rule cannot read as "no alarm" |
+| VOD batch | Media's waiting jobs (`media_jobs{status="queued"}`), the mean and the peak |
+
+Each value comes from a 5-minute subquery, together with its own count of points. A day is covered only when
+Prometheus has at least 95% of its 288 points. A pair counts only when both of its days are covered. A failed,
+partial (warned) or NaN answer, more than one series, or a sample stamped at another moment is unknown, never 0. A
+day after the change that is not over yet is pending and is not read. The before, after and change values cover only
+the matched pairs. Exit `0` means every reading has all seven pairs matched. Exit `2` means the proof is not complete
+yet, and the output says which day is missing and why. It only reads.
+
 ## The path
 
 ```

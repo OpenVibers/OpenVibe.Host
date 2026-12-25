@@ -217,6 +217,7 @@ ovhost --version
 ovhost announce <service> [--release <id>] [--commit <sha>] [--origin <url>] [--force] [--dry-run]   release notification
 ovhost releases <service> [--limit <n>]
 ovhost perf-window <service> [--method GET] [--route <template>] [--recent 1h] [--baseline 24h] [--min-samples 200] [--across-restart]
+ovhost headroom-proof --change <iso>   seven matched days before and after a change (docs/operator-alerts.md)
 ovhost certs [--warn-days <n>]
 ovhost nginx render <service> [--variant http|sse|websocket] [--manifest <file>] [--install]
 ovhost snapshot <service> [--out <file>]
