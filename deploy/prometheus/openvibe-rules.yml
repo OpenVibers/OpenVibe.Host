@@ -294,6 +294,15 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: "ovhost reconcile has not completed a pass for an hour: auto services are not following main"
+  # The host firewall (ovhost firewall apply, lib/firewall.js; docs/host-firewall.md).
+  - name: openvibe-host-firewall
+    rules:
+      - alert: OpenVibeFirewallRestoreFailed
+        expr: openvibe_firewall_restore_failed > 0
+        for: 0m
+        labels: { severity: page }
+        annotations:
+          summary: "ovhost firewall could not restore the previous rules (manual intervention): sudo ovhost firewall status; the armed timer retries every minute; else the provider's console"
   # What our outside data sources allow (OpenVibe.Sources server/terms.js, openvibe-sdk/data-rights).
   - name: openvibe-data-terms
     rules:

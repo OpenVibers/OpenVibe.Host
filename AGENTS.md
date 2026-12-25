@@ -42,6 +42,7 @@ sudo ovhost plan <service> [--to <sha>] [--no-fetch] [--restart]
 sudo ovhost deploy <service> [--wait-idle] [--force] [--restart] [--to <sha>] [--install-units]
 sudo ovhost rollback <service> [--to <sha|release>] [--wait-idle] [--force]
 sudo ovhost backup --all [--offsite] [--logical] | sudo ovhost drill <service> [--keep]
+sudo ovhost firewall check|apply <policy.json> | sudo ovhost firewall status|rollback   # docs/host-firewall.md
 sudo ovhost incident|maintenance|freeze ... | sudo ovhost alerts relay | sudo ovhost self-update
 ```
 
