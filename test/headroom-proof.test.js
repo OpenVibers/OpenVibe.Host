@@ -9,11 +9,45 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { scenario, test, runTests } = require('./helpers');
-const { queriesOf, READINGS, POINTS } = require('../lib/headroom-proof');
-const { LIMITS } = require('../lib/headroom');
+const { queriesOf, READINGS, POINTS, headroomProof } = require('../lib/headroom-proof');
+const { LIMITS, QUERIES } = require('../lib/headroom');
 
 const PROM = 'http://127.0.0.1:9090/api/v1/query?';
 const DAY = 86400000;
+const JOBS = ['events', 'live', 'media', 'tools']; // the scenario inventory's scrape jobs
+
+/** `fn((EXPR)[1d:5m])` → [fn, EXPR], the shape of every per-day query. */
+const subquery = (q) => { const m = /^(\w+)\(\((.*)\)\[1d:5m\]\)( \* 5)?$/.exec(q); assert.ok(m, `unexpected query shape ${q}`); return [m[1], m[2]]; };
+
+/**
+ * Media's exporter as Prometheus sees it, point by point: media_jobs comes from GROUP BY job_type, status, so a point
+ * with no queued job has no queued series, and null is a point where Media exported no media_jobs at all. The
+ * expression is evaluated as PromQL does: `a or on() b` is a where a has a sample, else b.
+ */
+function mediaAnswer(q, points) {
+    const [fn, expr] = subquery(q);
+    const terms = expr.split(' or on() ').map((t) => {
+        if (t === 'sum(media_jobs{status="queued"})') return (n) => (n ? n : undefined);
+        if (t === '(0 * count(media_jobs))') return (n) => (n == null ? undefined : 0);
+        assert.fail(`unexpected jobs term ${t}`);
+    });
+    const xs = points.map((n) => terms.reduce((v, t) => (v === undefined ? t(n) : v), undefined)).filter((v) => v !== undefined);
+    if (!xs.length) return [];
+    const v = fn === 'count_over_time' ? xs.length : fn === 'max_over_time' ? Math.max(...xs) : xs.reduce((a, b) => a + b, 0) / xs.length;
+    return [{ metric: {}, value: v }];
+}
+
+/**
+ * The loop's count of points from per-job counts, as Prometheus answers it: by job when the expression keeps the job
+ * label, else one series that has a point whenever any job had one (at least the best-covered job's count).
+ */
+function loopPoints(q, jobs) {
+    const [, expr] = subquery(q);
+    if (expr === QUERIES.loopP99) return Object.entries(jobs).filter(([, n]) => n > 0).map(([job, n]) => ({ metric: { job }, value: n }));
+    assert.strictEqual(expr, `max(${QUERIES.loopP99})`);
+    const most = Math.max(0, ...Object.values(jobs));
+    return most ? [{ metric: {}, value: most }] : [];
+}
 
 /**
  * A fake Prometheus. model(key, side, day) → { value, points } for the day, 'down' (503), 'partial' (warnings),
@@ -37,9 +71,12 @@ function withProm(host, changeMs, model) {
             const m = model(key, side, day);
             if (m === 'down') return { status: 503, body: 'down' };
             if (m === 'pointsDown' && part === 'points') return { status: 503, body: 'down' };
-            const row = (stampMs, v) => ({ metric: {}, value: [stampMs / 1000, String(v)] });
+            const row = (stampMs, v, metric = {}) => ({ metric, value: [stampMs / 1000, String(v)] });
+            const perJob = (n) => JOBS.map((job) => row(at, n, { job }));
             let result = [];
-            if (m === 'stale') result = [row(at - 3600000, POINTS)];
+            if (m && m.media) result = mediaAnswer(qs.get('query'), m.media).map((x) => row(at, x.value));
+            else if (key === 'loop' && part === 'points' && m && typeof m === 'object') result = loopPoints(qs.get('query'), m.jobs || Object.fromEntries(JOBS.map((j) => [j, m.points]))).map((x) => row(at, x.value, x.metric));
+            else if (m === 'stale') result = key === 'loop' && part === 'points' ? perJob(POINTS).map((x) => ({ ...x, value: [at / 1000 - 3600, x.value[1]] })) : [row(at - 3600000, POINTS)];
             else if (m === 'partial') result = [row(at, POINTS)];
             else if (m && m[part] != null) result = [row(at, m[part])];
             const body = { status: 'success', data: { resultType: 'vector', result }, ...(m === 'partial' ? { warnings: ['some series dropped'] } : {}) };
@@ -137,6 +174,49 @@ runTests([
         const { code, r } = await proof(() => 'down');
         assert.strictEqual(code, 2);
         assert.ok(r.readings.every((x) => x.matched === 0 && x.before === null && x.change === null));
+    }),
+    test('Media up all day with an empty queue most of it: the empty queue is a real 0, so the day is covered (exit 0)', async () => {
+        // 200 of 288 points with nothing queued (Media exports only its other statuses then), 6 queued the other 88.
+        const media = Array.from({ length: POINTS }, (_, i) => (i < 200 ? 0 : 6));
+        const { code, r, text } = await proof((key, side) => (key.startsWith('jobs') ? { media } : steady(key, side)));
+        assert.strictEqual(code, 0, text);
+        assert.strictEqual(reading(r, 'jobsMean').matched, 7);
+        assert.ok(Math.abs(reading(r, 'jobsMean').before - (6 * 88) / POINTS) < 1e-9, 'the mean counts the empty points as 0');
+        assert.strictEqual(reading(r, 'jobsPeak').before, 6);
+        assert.ok(r.pairs.every((p) => p.before.readings.jobsMean.points === POINTS));
+    }),
+    test('Media exporting no media_jobs at all is still no reading, never 0 jobs (exit 2)', async () => {
+        const { code, r, text } = await proof((key, side, day) => (key.startsWith('jobs') ? { media: Array(POINTS).fill(side === 'after' && day === 2 ? null : 0) } : steady(key, side)));
+        assert.strictEqual(code, 2);
+        assert.strictEqual(reading(r, 'jobsMean').matched, 6);
+        assert.match(text, /day 2 .*jobsMean after: 0 of 288 points/);
+    }),
+    test("a service whose metrics vanish after the change cannot lower the worst event loop: that day is not covered (exit 2)", async () => {
+        // Live was the slowest loop; after the change its scrape broke, so max() over the rest reads 0.1 s.
+        const live0 = Object.fromEntries(JOBS.map((j) => [j, j === 'live' ? 0 : POINTS]));
+        const { code, r, text } = await proof((key, side) => (key === 'loop' && side === 'after' ? { value: 0.1, points: POINTS, jobs: live0 } : steady(key, side)));
+        assert.strictEqual(code, 2, text);
+        assert.strictEqual(reading(r, 'loop').matched, 0);
+        assert.strictEqual(reading(r, 'loop').change, null);
+        assert.match(text, /loop after: live: 0 of 288 points/);
+        assert.strictEqual(reading(r, 'cpu').matched, 7, 'other readings keep their days');
+    }),
+    test('a service seen before the change but gone after it (and from the inventory) leaves that pair unmatched', async () => {
+        const withOld = Object.fromEntries([...JOBS, 'old'].map((j) => [j, POINTS]));
+        const { code, r, text } = await proof((key, side) => (key === 'loop' && side === 'before' ? { value: 0.2, points: POINTS, jobs: withOld } : steady(key, side)));
+        assert.strictEqual(code, 2, text);
+        assert.strictEqual(reading(r, 'loop').matched, 0);
+        assert.match(text, /loop after: old: 0 of 288 points/);
+    }),
+    test('an inventory that cannot be read leaves the event loop unknown, never the worst of whatever answered', async () => {
+        const host = scenario();
+        const changeMs = host.exec.now() - 8 * DAY;
+        withProm(host, changeMs, steady);
+        const r = await headroomProof({ exec: host.exec, inv: { file: '/etc/openvibe/missing.json' } }, { changeMs });
+        assert.strictEqual(r.complete, false);
+        assert.strictEqual(reading(r, 'loop').matched, 0);
+        assert.match(r.pairs[0].before.readings.loop.reason, /declared services are unknown/);
+        assert.strictEqual(reading(r, 'cpu').matched, 7);
     }),
     test("the disk minutes count against the shipped DiskAlmostFull rule's own line", () => {
         const rules = fs.readFileSync(path.join(__dirname, '..', 'deploy', 'prometheus', 'openvibe-rules.yml'), 'utf8');

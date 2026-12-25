@@ -217,7 +217,11 @@ days earlier, so each pair has the same weekday and the same hours. Each day has
 Each value comes from a 5-minute subquery, together with its own count of points. A day is covered only when
 Prometheus has at least 95% of its 288 points. A pair counts only when both of its days are covered. A failed,
 partial (warned) or NaN answer, more than one series, or a sample stamped at another moment is unknown, never 0. A
-day after the change that is not over yet is pending and is not read. The before, after and change values cover only
+day after the change that is not over yet is pending and is not read. The event loop counts its points per service.
+Every service in the inventory, and every service seen on either day of a pair, must be covered on both days, so a
+service whose metrics stopped cannot lower the worst. Media exports `media_jobs` only for the statuses that have jobs.
+While it reports any `media_jobs` series, an empty queue is a real 0, and a Media that reports none is no reading. The
+before, after and change values cover only
 the matched pairs. Exit `0` means every reading has all seven pairs matched. Exit `2` means the proof is not complete
 yet, and the output says which day is missing and why. It only reads.
 
