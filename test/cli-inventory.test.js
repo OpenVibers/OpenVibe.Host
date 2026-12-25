@@ -129,8 +129,9 @@ runTests([
         host.units.get('openvibe-events.service').active = 'failed';
         const r = await host.cli('status');
         assert.strictEqual(r.code, 0, r.out);
-        assert.match(r.out, /^live +[0-9a-f]{12} ready +openvibe-live=active socket=active live streams=1$/m);
-        assert.match(r.out, /^media .* recordings and uploads in progress=2$/m);
+        // Live and Media declare a database; their fake readiness names no store, so the line ends store=unreported (lib/datastore.js).
+        assert.match(r.out, /^live +[0-9a-f]{12} ready +openvibe-live=active socket=active live streams=1 store=unreported$/m);
+        assert.match(r.out, /^media .* recordings and uploads in progress=2 store=unreported$/m);
         assert.match(r.out, /^tools .*openvibe-tools=active openvibe-tools-maps=active/m);
         assert.match(r.out, /^events .*NOT READY \(502\)/m);
         assert.match(r.out, /^sites .*\(no units\)/m);

@@ -15,7 +15,12 @@ jobs:
       test: 'eval "$(node_modules/openvibe-sdk/scripts/test-services.sh up)" && npm test && npm run test:pg'
       contracts-src: lib server
       docs-status: true
-      extra: node --check bin/ovhost && for f in scripts/*.sh deploy/scripts/*.sh; do bash -n "$f"; done
+      # Then promtool (pinned, checksum-checked) over the alert rules and their unit tests.
+      extra: |
+        node --check bin/ovhost
+        for f in scripts/*.sh deploy/scripts/*.sh; do bash -n "$f"; done
+        export PROMTOOL; PROMTOOL="$(bash scripts/promtool.sh "$RUNNER_TEMP/promtool")"
+        node test/prometheus-rules-promtool.test.js
   # Secret scan (gitleaks) and dependency audit, shared by every OpenVibers repo (Track Q).
   security:
     uses: OpenVibers/OpenVibe.Shared/.github/workflows/security.yml@0584043496d2b737dc667380b1bf2f700aaafcda
