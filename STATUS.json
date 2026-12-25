@@ -14,11 +14,11 @@
   "port": 4910,
   "domain": "openvibe.host",
   "contracts": "openvibe-contracts v0.495.0",
-  "sdk": "openvibe-sdk v0.244.0",
+  "sdk": "openvibe-sdk v0.246.0",
   "shared": "openvibe-shared v4.515.0",
   "packages": [
     "openvibe-contracts v0.495.0",
-    "openvibe-sdk v0.244.0",
+    "openvibe-sdk v0.246.0",
     "openvibe-shared v4.515.0"
   ],
   "capabilities": [
@@ -68,5 +68,5 @@
       "host.domain.verified"
     ]
   },
-  "updated": "2026-12-24"
+  "updated": "2026-12-25"
 }
