@@ -65,6 +65,19 @@ the others — reaches `/etc/prometheus/rules/openvibe.yml`.
 
 All three travel the usual path ([operator-alerts.md](operator-alerts.md)).
 
+`deploy/prometheus/openvibe-rules.test.yml` holds promtool unit tests for this alert: a service degraded
+for an hour opens one ticket (not at 59 minutes, and it clears once the service reads healthy), and a
+probe that stopped leaves an old degraded file that never fires it (`OpenVibeServiceReadyMissed` pages
+instead). From a checkout:
+
+```bash
+promtool check rules deploy/prometheus/openvibe-rules.yml
+promtool test rules deploy/prometheus/openvibe-rules.test.yml
+```
+
+CI runs both with a pinned promtool (`scripts/promtool.sh`), plus two broken copies of the rule that
+each case must catch (`test/prometheus-rules-promtool.test.js`). The test file is not copied to the host.
+
 ## Install (once)
 
 ```bash
@@ -123,8 +136,58 @@ a 503 is not ready here and for deploys, so keep a synthetic check optional (`re
 form is dropped), `observedAt` (when ovhost asked), the check names, `unverified` (what could not be
 checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
 `STALE`: a 2xx the body does not contradict, bound to this service, with evidence that can be checked.
-It shows only check names and times, never a check's detail or error text. A degraded or stale service
+It shows only check names and times, never a check's detail or error text (the one exception is the
+store word below). A degraded or stale service
 says nothing about any other service.
+
+### Which store answered
+
+A PostgreSQL database in the inventory says what is configured, not what the running process uses. For
+each service whose entry declares one, `ovhost status` adds the store that the service's own readiness
+query says answered: openvibe-sdk's `db.ready()` runs `SELECT 1` on the serving handle and names its
+adapter in the check's `detail.store`. This is shown beside readiness and does not change it:
+
+| Shown | Means |
+|---|---|
+| `store=postgresql` | every passing, fresh check that names a store names `postgresql` |
+| `STORE=PGLITE(not ov_live)` | a passing, fresh check names another store (the embedded development database, SQLite, ...): the declared database is not the one serving |
+| `store=unreported` | the service answered for itself, but no passing, fresh check names a store (an older release, or a readiness route without one): configured only |
+| `store=unknown` | the readiness answer cannot be used (no answer, another service's, not ready, unverified or stale): never read as PostgreSQL |
+| `store=unchecked` | a database is declared but no `ready.url` |
+
+A failed, skipped or old check never counts, even when it names `postgresql`, and neither does a synthetic
+(demo/QA) check, whatever store it names. Only the `store` word is
+read; a word that is not a plain name shows as `other`. `--json` carries it as `datastore`: `state`,
+`declared` (the inventory's database names), `stores`, the `checks` that named them, and `reason`. A
+service with no declared database has `datastore: null`. It does not say that the database named is the
+declared one, or that writes, workers, Valkey or object storage work.
+
+### `ovhost status --checks`: each component and its own time
+
+`--checks` prints, under each service's row, one line for every named check in that service's own answer
+(sorted by name, at most 64), with the check's own `checked_at` rewritten as ISO 8601 UTC:
+
+| Shown | Means |
+|---|---|
+| `healthy` | status `ok`, with its own time, not older than 15 minutes (or more than 60 seconds ahead) |
+| `degraded` | an optional check that did not pass, or a required check that was skipped: the service still serves |
+| `stale` | status `ok`, but its time is old (or too far ahead) |
+| `unavailable` | a required check that did not pass |
+| `skipped` | an optional check that checked nothing |
+| `unverified` | status `ok` with no usable time (`no time`): it proves nothing |
+
+`optional` follows a check marked `required: false`. The answer's own `failed`, `degraded` and `skipped` lists
+count too, as they do for the service's row: a component one of them names is never shown `healthy`, whatever its
+check entry says. A component's word is its own: the service's word on
+the row above is unchanged, and a bad component of one service says nothing about any other service or the
+host. A service with no answer shows `no answer, so no checks to show`, one that answered as another service
+shows none of that answer's checks, one whose checks cannot be read (a cut-off or broken body, no `service`, or a
+`checks` that is not a map) shows `its answer could not be read (body|service|checks)`, and a plain 2xx shows
+`no named checks in its answer`. A demo/QA check (`synthetic: true`, or one in the `synthetic` map) is never a
+component: it keeps its own `demo/QA, not counted` line, and an answer with only such checks shows
+`only demo/QA checks in its answer, not counted`. `--json` always
+carries the same list as `ready.components` (`name`, `state`, `required`, `checkedAt`),
+`ready.componentsOmitted` and `ready.componentsUnread` (`body`, `service`, `checks` or null). Without `--checks` the table is one row per service, as before.
 
 ## What it cannot see
 
