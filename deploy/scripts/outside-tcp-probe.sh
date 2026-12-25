@@ -15,14 +15,15 @@
 #
 # The address must be an IP literal (a name could resolve differently on the observer) and not loopback or
 # unspecified. An observer that turns out to be this host (the same /etc/machine-id) is no answer: a connection
-# from the host to itself never crosses its firewall. <seconds> is the observer's connect timeout (1-60,
+# from the host to itself never crosses its firewall. A host whose own /etc/machine-id is missing or empty cannot tell
+# such an observer apart, so it is no answer too, before SSH runs. <seconds> is the observer's connect timeout (1-60,
 # default 5); the whole probe ends within <seconds> + 12 s, so firewall.verify.timeoutSeconds must be larger.
 set -uo pipefail
 
 VIA=ov-outside-probe
 CONNECT=5
 
-usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "${BASH_SOURCE[0]}"; }
 bad() { echo "outside-tcp-probe: $*" >&2; exit 2; }
 none() { echo "no answer: $*"; exit 3; }
 
@@ -74,6 +75,10 @@ fi
 command -v ssh >/dev/null || none "ssh is not installed on this host"
 command -v timeout >/dev/null || none "timeout is not installed on this host"
 
+# Without this host's own machine-id an observer that is this host could not be told apart: that proves nothing.
+mine=$(cat /etc/machine-id 2>/dev/null)
+[ -n "$mine" ] || none "this host has no readable /etc/machine-id, so an observer that is this host could not be told apart"
+
 # The check the observer runs, sent on stdin to its sh. Each result line starts with a word this probe chose, so
 # a login banner or a broken shell can never read as a result.
 read -r -d '' CHECK <<'EOF'
@@ -100,8 +105,7 @@ results=$(printf '%s\n' "$OUT" | grep '^OV-PROBE-RESULT ')
 [ "$ids" -eq 1 ] && [ "$(printf '%s\n' "$results" | grep -c .)" -eq 1 ] || none "the observer $VIA did not answer with one result"
 
 theirs=$(printf '%s\n' "$OUT" | sed -n 's/^OV-PROBE-ID //p')
-mine=$(cat /etc/machine-id 2>/dev/null)
-[ -n "$mine" ] && [ "$theirs" = "$mine" ] && none "the observer $VIA is this host: a connection to itself never crosses its firewall"
+[ "$theirs" = "$mine" ] && none "the observer $VIA is this host: a connection to itself never crosses its firewall"
 
 case $results in
     'OV-PROBE-RESULT reached') echo "reached $ADDR port $PORT from $VIA"; exit 0 ;;

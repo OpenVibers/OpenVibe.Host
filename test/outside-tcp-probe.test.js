@@ -131,6 +131,42 @@ runTests([
         assert.match(r.stdout, /is this host/);
         srv.close();
     }),
+    test('a host without its own machine-id cannot tell an observer that is itself apart: no answer, ssh never runs', async () => {
+        // The real script, with only the host's own read of /etc/machine-id pointed at a file of the test's (the
+        // observer's read, inside the check, is pointed by the fake ssh as everywhere else).
+        const s = setup();
+        const hostMid = path.join(s.dir, 'host-machine-id');
+        const HOST_READ = 'mine=$(cat /etc/machine-id 2>/dev/null)';
+        const text = fs.readFileSync(SCRIPT, 'utf8');
+        assert.strictEqual(text.split(HOST_READ).length, 2, 'the host reads its machine-id exactly once');
+        const copy = path.join(s.dir, 'outside-tcp-probe.sh');
+        fs.writeFileSync(copy, text.replace(HOST_READ, `mine=$(cat '${hostMid}' 2>/dev/null)`), { mode: 0o755 });
+        const run = (extra) => new Promise((resolve) => {
+            const p = spawn('bash', [copy, ADDR, String(srv.address().port)], { env: envFor(s, extra) });
+            let stdout = '';
+            p.stdout.on('data', (d) => { stdout += d; });
+            p.on('close', (status) => resolve({ status, stdout }));
+        });
+        const srv = await listener();
+        // The observer is this same host: it reads the same (missing or empty) file the host does.
+        for (const [label, prepare] of [['missing', () => fs.rmSync(hostMid, { force: true })], ['empty', () => fs.writeFileSync(hostMid, '')], ['blank line', () => fs.writeFileSync(hostMid, '\n')]]) {
+            prepare();
+            fs.rmSync(s.log, { force: true });
+            const r = await run({ FAKE_MID: hostMid });
+            assert.strictEqual(r.status, 3, `${label}: ${r.stdout}`);
+            assert.match(r.stdout, /no readable \/etc\/machine-id/, label);
+            assert.strictEqual(sshLog(s), '', `${label}: ssh never ran`);
+        }
+        assert.strictEqual(srv.connections, 0, 'nothing connected');
+        // With an id of its own the same host is still told apart, and another observer still reaches it.
+        fs.writeFileSync(hostMid, 'host00000000000000000000000000aa\n');
+        const self = await run({ FAKE_MID: hostMid });
+        assert.strictEqual(self.status, 3, self.stdout);
+        assert.match(self.stdout, /is this host/);
+        const other = await run({});
+        assert.strictEqual(other.status, 0, other.stdout);
+        srv.close();
+    }),
     test('an observer that never finishes is ended in time: no answer before ovhost\'s 20 s default', async () => {
         const s = setup();
         const r = await probe(s, ['--timeout', '1', ADDR, '22'], { FAKE_SSH: 'hang' });
@@ -160,6 +196,7 @@ runTests([
         const help = spawnSync('bash', [SCRIPT, '--help'], { encoding: 'utf8' });
         assert.strictEqual(help.status, 0);
         assert.match(help.stdout, /Exit: 0 reached .* 1 refused .* 3 no answer/);
+        assert.match(help.stdout, /firewall\.verify\.timeoutSeconds must be larger\.\n$/, 'the whole header, and no code after it');
     }),
     test('it is executable, parses, and the firewall doc names it', () => {
         assert.ok(fs.statSync(SCRIPT).mode & 0o111, 'executable');

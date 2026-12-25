@@ -69,6 +69,7 @@ ov-outside-tcp-probe [--via <ssh target>] [--timeout <seconds>] <public address>
   probe sent. Only 0 and 1 are about the host: a blocked observer path does not prove the host failed.
 - The address must be an IP literal that is not loopback or unspecified (no `127.*`, `0.*`, `::`, `::1`,
   `::ffff:7f..`, no short or octal forms). An observer with this host's `/etc/machine-id` is no answer: a
-  connection from the host to itself never crosses its firewall.
+  connection from the host to itself never crosses its firewall. A host whose own `/etc/machine-id` is missing or
+  empty could not tell such an observer apart, so it is no answer too (exit 3, before SSH runs).
 - `--timeout` is the observer's connect timeout (1-60 s, default 5). The probe always ends within that + 12 s, so
   keep `firewall.verify.timeoutSeconds` above it (the default 20 fits the default 5).
