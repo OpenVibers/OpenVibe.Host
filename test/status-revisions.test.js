@@ -368,4 +368,11 @@ runTests([
         assert.strictEqual(live.manifest.matchesCode, false);
         assert.match((await host.cli('status', 'live')).out, /descriptor ffffffff DIFFERS FROM CODE/);
     }),
+
+    test('usage: status still says it covers all services without a name, and names the revisions it now shows', async () => {
+        const { USAGE } = require('../lib/cli');
+        const block = USAGE.slice(USAGE.indexOf('  status [<service>...]  '), USAGE.indexOf('  status [<service>...] --checks'));
+        assert.match(block, /unit state, sha, readiness, protected sessions \(all services\)/);
+        assert.match(block.replace(/\s+/g, ' '), /code, release, pins, the process's release and the descriptor's/);
+    }),
 ]);
