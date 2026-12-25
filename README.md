@@ -200,7 +200,7 @@ Production deploys, rollbacks, backups and drills now run through `ovhost`, and 
 ## Using ovhost
 
 ```
-ovhost status [<service>...]            unit state, sha, readiness, protected sessions
+ovhost status [<service>...]            unit state, sha, readiness, protected sessions; code, release, pins, the process's release and the descriptor's, each apart
 ovhost logs <service> [--tail <n>]      the service's units' journal, newest last (default 200, max 2000)
 ovhost validate <service> [--manifest <file>]  env NAMES, unit files, port, vhost + nginx -t, deps, lifecycle
 ovhost env-names <service>              names declared in the checkout's .env.example
