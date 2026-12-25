@@ -761,5 +761,11 @@ runTests([
         assert.strictEqual(await main(['access-gate'], { exec: bare.exec, out: (s) => out.push(s), env: {} }), 0, out.join('\n'));
         assert.strictEqual((await installed().cli('access-gate', 'live')).code, 1);
         assert.strictEqual((await installed().cli('access-gate', '--user', 'Bad;name')).code, 1);
+        // --user takes a value (FLAGS_WITH_VALUE): the name is the user checked, not a stray argument.
+        const named = await installed().cli('access-gate', '--user', 'ovbroker');
+        assert.strictEqual(named.code, 0, named.out);
+        const other = await installed().cli('access-gate', '--user', 'ubuntu');
+        assert.strictEqual(other.code, 2, other.out);
+        assert.match(other.out, /^ubuntu: /m);
     }),
 ]);
