@@ -278,7 +278,11 @@ database, a service checkout or a database directory**, and it never overwrites 
 - the target directory must not exist, or must be empty;
 - the target must not overlap any declared database directory, checkout, `/var/backups/openvibe` or
   `/var/lib/openvibe-host`;
-- every file is created exclusively.
+- every file is created exclusively;
+- before it reads the key or the bucket, it refuses (exit 1, "nothing was done") an option it does not
+  take (`--host`, `--dry-run`, `--force`), a word after `<run>` (write `--out <dir>`), and an `--out`,
+  `--from-host` or `--backup-env` that is blank or is another option. A blank one used to mean the
+  default directory, this host or the default env file.
 
 Putting a copy in place is a separate, manual step.
 
