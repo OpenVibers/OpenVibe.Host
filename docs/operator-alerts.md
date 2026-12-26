@@ -311,15 +311,23 @@ grant and an Events source) by hand; this does it in one command.
 
 A read that failed, timed out, was capped at 50,000 lines short of the stuck window, held unparsable lines, or ran on
 a journal that does not reach back over the stuck window says so (`partial read (...)`, `not read (...)`): a loop it
-saw is real, but "no loop" is unknown, and the command exits 2.
+saw is real, but "no loop" is unknown, and the command exits 2. So does an inventory it could not load or a service
+it does not list: nothing was read, and exit 1 always means a stuck loop.
 
 `--metrics` updates `openvibe_error_groups.prom` in the textfile collector for the services it read, and leaves every
 other service's lines as they were: `openvibe_error_loops{service}` (only when known),
 `openvibe_error_groups_read_ok{service}` (0 after a failed or partial read) and
 `openvibe_error_groups_last_run_timestamp_seconds{service}`. `OpenVibeErrorLoop` opens one ticket per service after
 30 minutes, and `OpenVibeErrorGroupsUnread` one per service whose last read failed; both ignore a measurement older
-than 3 hours. A missing textfile directory or a failed write is reported and exits 2. Nothing runs
-`ovhost errors --metrics` on a timer yet, so the rules are quiet until an operator schedules it.
+than 3 hours. A missing textfile directory or a failed write is reported and exits 2.
+
+`openvibe-errorgroups.timer` runs `ovhost errors --metrics` every hour (`deploy/systemd`). It is off until an operator
+installs it (below); until then the gauges are never written and the rules stay quiet. Exit 1 (a loop found and
+written) counts as a good run; exit 2 (a journal not read, the gauges not written, or `/etc/openvibe/host.json` missing
+or refused) marks the unit failed. Nothing watches a failed unit, so `OpenVibeErrorGroupsMissed` opens one ticket when
+no run has written the gauges for 3 hours (the timer stopped or failing): from then on the two rules above are quiet
+because nothing is measured, not because nothing loops. A host that ran `--metrics` by hand without the timer gets it
+too; install the timer, or remove `openvibe_error_groups.prom`.
 
 ## Commands
 
@@ -346,6 +354,9 @@ sudo apt-get update && sudo apt-get install -y google-chrome-stable
 sudo useradd --system --home-dir /var/lib/ovcheck --create-home --shell /usr/sbin/nologin ovcheck
 sudo cp /usr/local/lib/openvibe-host/deploy/prometheus/openvibe-rules.yml /etc/prometheus/rules/openvibe.yml
 sudo promtool check rules /etc/prometheus/rules/openvibe.yml && sudo systemctl reload prometheus
+# Error groups (optional, off until you install it; feeds OpenVibeErrorLoop):
+sudo cp /usr/local/lib/openvibe-host/deploy/systemd/openvibe-errorgroups.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now openvibe-errorgroups.timer
 ```
 
 Network grants the `host` principal `network.operator.alert` (Network `server/identity/principals.js`), and the
