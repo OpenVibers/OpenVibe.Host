@@ -17,6 +17,7 @@ const { testDb } = require('./helpers/db');
             exempt: {
                 account_data_events: 'the ledger of requests itself: which export and deletion host applied',
                 host_index_revisions: "owner is the search-index document's owner (type/id), not a person; the row holds a revision and hash",
+                'host_console_actions.account_id': 'the connected hosting account (host_console_accounts.id, hca_…), not a person; the person is owner_subject, which the table map covers',
                 config_snapshots: 'D11 configuration revisions: created_by names the owner who changed a setting, not a person\'s account data',
             },
         });
