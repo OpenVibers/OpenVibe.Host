@@ -36,12 +36,13 @@ npm run test:pg                # the same through PostgreSQL + PgBouncer
 npm test -- catalog            # only test files whose name contains the word
 node --check <file.js>         # syntax check (no linter configured)
 sudo ovhost --version          # the installed CLI (not this checkout, unless run as ./bin/ovhost)
-sudo ovhost status [<service>...]           # units, sha, readiness, protected sessions
+sudo ovhost status [<service>...]           # units, sha, readiness, protected sessions; the on-disk release (code sha + openvibe-* pins locked and installed, read as one), the release the process runs from (/proc/<pid>/cwd) and the one /release.json names, each apart
 sudo ovhost validate <service> [--manifest <file>]   # env NAMES, units, port, vhost+nginx -t, deps, lifecycle
 sudo ovhost plan <service> [--to <sha>] [--no-fetch] [--restart]
 sudo ovhost deploy <service> [--wait-idle] [--force] [--restart] [--to <sha>] [--install-units]
 sudo ovhost rollback <service> [--to <sha|release>] [--wait-idle] [--force]
 sudo ovhost backup --all [--offsite] [--logical] | sudo ovhost drill <service> [--keep]
+sudo ovhost firewall check|apply <policy.json> | sudo ovhost firewall status|rollback   # docs/host-firewall.md
 sudo ovhost incident|maintenance|freeze ... | sudo ovhost alerts relay | sudo ovhost self-update
 ```
 

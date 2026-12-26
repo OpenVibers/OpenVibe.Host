@@ -14,6 +14,41 @@ textfile collector in one rename:
 | 2xx | the service answers its readiness endpoint | `openvibe_service_ready{service="<id>"} 1` |
 | any other status (a 500, a 503, a redirect), or no answer at all | not ready | `openvibe_service_ready{service="<id>"} 0` |
 | a service with no `ready.url` | nothing declared to judge | no line |
+| 2xx whose body is this service's own, fresh `openvibe-shared/ready` answer and reads degraded | ready, but a failed optional check or a skipped required one | `openvibe_service_ready{…} 1`, `openvibe_service_ready_state{service="<id>",state="degraded"} 1` and `openvibe_service_degraded{service="<id>",check="<name>"} 1` for each |
+| the same with no check name to give | ready, but no check really passed | `openvibe_service_degraded{service="<id>",check="_unverified"} 1` |
+| the same, but a check's own evidence is stale, missing or contradicts the list (its entry in `checks` is old, has no ISO time, is absent, passed, has no status or no `required`, or failed without being listed, or the body has no `degraded` list) | still degraded, but that check is not known to be degraded now | `state="degraded"` and `check="_unverified"` instead of its name, beside any check that is named |
+| a synthetic (demo/QA) check, in `checks` with `synthetic: true` or in the body's `synthetic` map, failed or skipped | not counted (see the status section below) | never a `check` line and never `_unverified`; a body whose `degraded` list names only synthetic checks writes only `openvibe_service_ready{…} 1` |
+| 2xx whose body names another service (or not the entry's `ready.service`) | another service answered this URL | `openvibe_service_ready{…} 1` and `openvibe_service_ready_state{…,state="wrong_service"} 1`; none of its checks |
+| non-2xx whose body names another service | the same, and not ready | `openvibe_service_ready{…} 0` and `state="wrong_service"` |
+| 2xx whose answer or a required check is old (or ahead of the clock) | stale evidence, not today's degraded | `state="stale"`; no check names |
+| 2xx whose readiness evidence cannot be checked (no `service`, time or checks, mistyped fields, or a JSON body longer than 256 KiB) | unverified | `state="unverified"`; no check names |
+| 2xx whose body says it is not ready (`ready: false`, a `failed` name) | a contradiction | `state="not_ready"` |
+
+The body is read by `lib/ready-state.js`, the same reading `ovhost status` shows (the table below), so the
+timer and the operator see one answer. It is bound to the service asked: its inventory id, or the entry's
+`ready.service` when the service calls itself something else (an entry whose `ready.service` is not a
+service id gets no body read, and a line on stderr). Another service's answer, an old one and one that
+cannot be checked never supply this service's degraded checks.
+
+`openvibe_service_ready` and the exit code still come from the HTTP code alone, as before this metric: a
+body never turns a 2xx into 0 or fails the run, so `OpenVibeServiceNotReady` pages exactly as it did. A
+2xx that reads `ready`, and a plain 2xx (no readiness JSON), write only the `openvibe_service_ready` line;
+a non-2xx writes a state line only for `wrong_service`, since 0 already says not ready. Only check names
+(the shared name pattern, at most 20 a service) are written; a check's detail or error text never is.
+
+At most the first 256 KiB of a body is kept: curl writes through `head`, so a longer body never reaches the
+disk, and the rest is read and dropped, so curl still sees the whole answer. The HTTP result is exactly the
+one before the body was kept: an answer that does not finish within 5 s, or whose connection drops, is 0
+however much of it came. A JSON body cut at 256 KiB is `unverified`, never read by its first part.
+
+The body is judged at the time its answer completed, as `ovhost status` judges it, so the timer and the
+operator agree on what is stale. A check is named only when its own entry in `checks` says explicitly that
+it is degraded (`required: false` with status `fail`, or `required: true` with status `skipped`, as
+openvibe-shared/ready writes them) at its own fresh ISO `checked_at`, and the body's `degraded` list names
+it too. A missing status, a missing `required` or a missing `degraded` list is no evidence: the service
+still reads degraded, and that check is not named: `check="_unverified"` is written instead, also when
+another check of the same body is named (media current and cache stale gives `check="media"` and
+`check="_unverified"`).
 
 Every completed run also writes `openvibe_service_ready_last_run_timestamp` (Unix seconds), so a check
 that stops running is noticed too.
@@ -29,10 +64,12 @@ half a file. It prints the lines it wrote.
   exits 2 and leaves the previous file alone. An inventory that cannot be checked is not green.
 - **No collector directory**: it writes nothing (the lines are still printed), so it is harmless off the
   host.
-- **Exit code**: 0 every service is ready · 1 one service is 0 · 2 the inventory could not be read.
+- **Exit code**: 0 every service is ready (degraded ones too) · 1 one service is 0 · 2 the inventory
+  could not be read.
 - **Secrets**: it reads no env file and prints nothing from one. A `ready.headers` value (for example the
-  Tools gateway's `Host`) reaches curl through a mode-0600 temp file and is never echoed; the metric is a
-  service id and 0 or 1.
+  Tools gateway's `Host`) reaches curl through a mode-0600 temp file and is never echoed; the metrics are a
+  service id, a check name or state and 0 or 1. At most 256 KiB of each ready body is kept, in the same
+  private temp folder, for the run.
 
 After a deploy, or to run it by hand now:
 
@@ -98,7 +135,7 @@ The timer only knows 2xx or not. `sudo ovhost status` also reads the body a serv
 | Shown | Means |
 |---|---|
 | `ready` | a 2xx with nothing below. A plain 2xx (no body, text, or JSON that claims no readiness, such as `{}` or `{"ok":true}`) also reads `ready`, and so does a legacy liveness body such as Computer's `/api/health` `{"status":"ok","service":"openvibe-computer"}` |
-| `degraded(media)` | a 2xx naming the checks in the service's `degraded` list: optional checks that failed and required checks that were skipped. The service still serves. `degraded(unverified)`: no check really passed (status `ok` with its own ISO `checked_at` that is not stale) |
+| `degraded(media)` | a 2xx naming the checks in the service's `degraded` list: optional checks that failed and required checks that were skipped, each named only when its own entry in `checks` says so explicitly (`required: false` and status `fail`, or `required: true` and status `skipped`) at its own ISO `checked_at` that is not stale, and the `degraded` list names it. The service still serves. `degraded(unverified)`: no check really passed (status `ok` with its own ISO `checked_at` that is not stale), or a degraded check's own evidence is stale, missing or contradicts the list. Beside a named check that is `degraded(media,unverified)`: media is current, another listed check is not |
 | `STALE(db)` | a 2xx, but the answer (`since <time>`) or a required check is older than 15 minutes, or more than 60 seconds later than ovhost's clock |
 | `UNVERIFIED(checked_at)` | a 2xx whose readiness body cannot be checked: JSON that does not parse or was cut off (`body`), no `service` (`service`), no ISO `checked_at` that is a real date, a `ready` that is not `true`/`false` (`ready`), a `status` other than `ready`/`degraded`/`not_ready` (`status`), a `failed`, `degraded` or `skipped` that is not a list (its name), no `checks` map, or checks that are not named checks or whose `required` is not `true`/`false` (`checks`), or a required check with no ISO time (its name). A bare claim such as `{"ready":true}` or `{"status":"ready"}` is `UNVERIFIED(service)`. Not ready |
 | `NOT READY (200: db)` | a 2xx whose body says it is not ready: `ready: false`, status `not_ready`, any `failed` entry (one whose name cannot be shown included), or a required check that did not pass |
@@ -133,8 +170,8 @@ results, or names a check that is also in `checks`, is `UNVERIFIED(synthetic)` a
 a 503 is not ready here and for deploys, so keep a synthetic check optional (`required: false`).
 
 `--json` adds `state`, `checkedAt` (the service's time, rewritten as ISO 8601 UTC; a time in any other
-form is dropped), `observedAt` (when ovhost asked), the check names, `unverified` (what could not be
-checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
+form is dropped), `observedAt` (when ovhost asked), the check names, `unconfirmed` (listed degraded checks whose own
+evidence is not current), `unverified` (what could not be checked) and `answeredAs` (the other service's id). `ok` is true only for `ready`, `degraded` and
 `STALE`: a 2xx the body does not contradict, bound to this service, with evidence that can be checked.
 It shows only check names and times, never a check's detail or error text (the one exception is the
 store word below). A degraded or stale service

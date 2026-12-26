@@ -13,13 +13,13 @@
   "runtime": "node 22; Express 4 + PostgreSQL 18 (openvibe-sdk/db, async) + optional Valkey",
   "port": 4910,
   "domain": "openvibe.host",
-  "contracts": "openvibe-contracts v0.496.0",
-  "sdk": "openvibe-sdk v0.246.0",
-  "shared": "openvibe-shared v4.518.0",
+  "contracts": "openvibe-contracts v0.503.0",
+  "sdk": "openvibe-sdk v0.249.0",
+  "shared": "openvibe-shared v4.526.0",
   "packages": [
-    "openvibe-contracts v0.496.0",
-    "openvibe-sdk v0.246.0",
-    "openvibe-shared v4.518.0"
+    "openvibe-contracts v0.503.0",
+    "openvibe-sdk v0.249.0",
+    "openvibe-shared v4.526.0"
   ],
   "capabilities": [
     "host.catalog.manage"
@@ -68,5 +68,5 @@
       "host.domain.verified"
     ]
   },
-  "updated": "2026-12-25"
+  "updated": "2026-12-26"
 }

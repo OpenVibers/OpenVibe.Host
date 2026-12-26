@@ -9,6 +9,9 @@ const { status } = require('../lib/commands/status');
 const LIVE = 'http://127.0.0.1:3000/api/ready';
 const EVENTS = 'http://127.0.0.1:4300/api/ready';
 const check = (at, required = true, st = 'ok') => ({ status: st, required, checked_at: at, latency_ms: 1 });
+// The row's code/release/pins line (lib/cli.js revisionsLabel) is printed under every row; it is not a component.
+const REVISIONS = /^ {11}code \S+.* · runtime .* · process .* · descriptor .* · pins /;
+const notRevisions = (l) => !REVISIONS.test(l);
 
 runTests([
     test('inert healthy, degraded, stale and unavailable components each show their own time, and only under their service', async () => {
@@ -32,7 +35,8 @@ runTests([
             const lines = r.out.split('\n');
             const i = lines.findIndex((l) => l.startsWith(`${svc} `));
             const out = [];
-            for (let j = i + 1; j < lines.length && lines[j].startsWith('  '); j++) out.push(lines[j].trim().replace(/ +/g, ' '));
+            assert.match(lines[i + 1], REVISIONS, `${svc}: the revisions line stays right under the row`);
+            for (let j = i + 1; j < lines.length && lines[j].startsWith('  '); j++) if (notRevisions(lines[j])) out.push(lines[j].trim().replace(/ +/g, ' '));
             return out;
         };
         assert.deepStrictEqual(block('live'), [
@@ -50,9 +54,10 @@ runTests([
         assert.match(r.out, /^tools +[0-9a-f]{12} ready /m);
         assert.doesNotMatch(r.out, /secret/, 'error text never reaches status');
 
-        // Without --checks the table is one row per service, as before.
+        // Without --checks no component line is printed: each row keeps only its own revisions line under it.
         const plain = await host.cli('status');
-        for (const line of plain.out.split('\n').filter(Boolean)) assert.doesNotMatch(line, /^ {2}/, `no component lines: ${line}`);
+        for (const line of plain.out.split('\n').filter(Boolean).filter(notRevisions)) assert.doesNotMatch(line, /^ {2}/, `no component lines: ${line}`);
+        assert.strictEqual(plain.out.split('\n').filter((l) => REVISIONS.test(l)).length, plain.out.split('\n').filter((l) => /^[a-z]+ +[0-9a-f]{12} /.test(l)).length, 'one revisions line per row');
 
         const rows = JSON.parse((await host.cli('status', 'live', 'events', '--json')).out);
         const by = Object.fromEntries(rows.map((row) => [row.service, row.ready]));
@@ -106,7 +111,7 @@ runTests([
         const host = scenario();
         const now = host.exec.now();
         const at = new Date(now - 2000).toISOString();
-        const lines = async () => (await host.cli('status', 'live', '--checks')).out.split('\n').filter((l) => l.startsWith('  ')).map((l) => l.trim().replace(/ +/g, ' '));
+        const lines = async () => (await host.cli('status', 'live', '--checks')).out.split('\n').filter((l) => l.startsWith('  ') && notRevisions(l)).map((l) => l.trim().replace(/ +/g, ' '));
         // Cut off (as a 200 and as a 503), no service named, `checks` not a map: unreadable, not "no named checks".
         for (const [status, body, why] of [
             [200, '{"ready":true,"service":"live","checks":{"db":', 'body'],
@@ -141,7 +146,7 @@ runTests([
             const all = out.split('\n');
             const i = all.findIndex((l) => l.startsWith('live '));
             const below = [];
-            for (let j = i + 1; j < all.length && all[j].startsWith(' '); j++) below.push(all[j].trim().replace(/ +/g, ' '));
+            for (let j = i + 1; j < all.length && all[j].startsWith(' '); j++) if (notRevisions(all[j])) below.push(all[j].trim().replace(/ +/g, ' '));
             return below;
         };
         // One synthetic check inside `checks` (failing, named in `failed`) and one in the `synthetic` map.

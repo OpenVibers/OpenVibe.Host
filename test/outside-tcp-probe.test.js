@@ -205,4 +205,19 @@ runTests([
         const doc = fs.readFileSync(path.join(__dirname, '..', 'docs', 'host-firewall.md'), 'utf8');
         assert.match(doc, /deploy\/scripts\/outside-tcp-probe\.sh/);
     }),
+    test('the doc and host.example.json install it as a root-owned copy at the path verify names, never a link', () => {
+        // `ovhost validate host` warns when anyone but root or verify.as can rewrite the probe or a directory on its
+        // way, a symlink's target included: a link into a checkout would never validate as present.
+        const root = path.join(__dirname, '..');
+        const doc = fs.readFileSync(path.join(root, 'docs', 'host-firewall.md'), 'utf8');
+        const example = JSON.parse(fs.readFileSync(path.join(root, 'host.example.json'), 'utf8'));
+        const target = example.firewall.verify.argv[0];
+        const install = `sudo install -o root -g root -m 0755 deploy/scripts/outside-tcp-probe.sh ${target}`;
+        assert.ok(doc.includes(install), 'the doc installs a root-owned copy where firewall.verify.argv[0] points');
+        assert.ok(example._firewall.includes(install), 'host.example.json says the same');
+        for (const text of [ doc, example._firewall ]) {
+            assert.doesNotMatch(text, /ships no probe/, 'this repository ships the probe');
+            assert.doesNotMatch(text, /link it as/i, 'a link into a checkout fails validate');
+        }
+    }),
 ]);

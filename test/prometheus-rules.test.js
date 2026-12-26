@@ -28,4 +28,5 @@ assert.ok(!/\$labels\.(instance|job)/.test(degradedRule), 'it speaks of the serv
 assert.ok(/alert: OpenVibeServiceNotReady\n\s+expr: openvibe_service_ready == 0\n\s+for: 15m\n\s+labels: \{ severity: page \}/.test(rules), 'not ready still pages');
 const doc = fs.readFileSync(path.join(__dirname, '..', 'docs', 'ready-health.md'), 'utf8');
 assert.ok(/`OpenVibeServiceDegraded` fires when a service has had an `openvibe_service_degraded` line for an hour,\n\s+severity `ticket`/.test(doc), 'the readiness doc describes it');
+assert.ok(/alert: OpenVibeFirewallRestoreFailed\n\s+expr: openvibe_firewall_restore_failed > 0\n[\s\S]{0,40}severity: page/.test(rules), 'a firewall that could not be restored pages');
 console.log('prometheus rules: all checks passed');
