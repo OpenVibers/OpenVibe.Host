@@ -482,6 +482,50 @@ runTests([
         assert.strictEqual(JSON.parse(other.out).files[0].sha256, crypto.createHash('sha256').update(original).digest('hex'));
     }),
 
+    test('restore-download refuses an option it does not take, a word after <run> and a blank or option value, before the key or the bucket', async () => {
+        const host = backupHost();
+        await host.cli('backup', '--all', '--offsite');
+        const cases = [
+            // Ignored before: --host restored this host's run, --force and --dry-run did nothing, --to was dropped.
+            [['restore-download', 'live', 'latest', '--host', 'openvibe-oregon'], /restore-download does not take --host; nothing was done\. It takes: --out --from-host --backup-env \(--from-host <name> reads another host's runs\)/],
+            [['restore-download', 'live', 'latest', '--dry-run'], /does not take --dry-run/],
+            [['restore-download', 'live', 'latest', '--force', '--to', 'x'], /does not take --force, --to/],
+            [['restore-download', 'live', 'latest', '--json=false'], /--json=false: a switch takes no value/],
+            // A directory after <run> went nowhere: the copy landed in the default directory.
+            [['restore-download', 'live', 'latest', '/root/elsewhere'], /restore-download takes <service> <run>, not live latest \/root\/elsewhere; nothing was done\. Use --out <dir>/],
+            // A blank --out meant the default directory; a blank --from-host this host; a blank --backup-env the default file.
+            [['restore-download', 'live', 'latest', '--out='], /--out needs a value, not a blank one; nothing was done/],
+            [['restore-download', 'live', 'latest', '--out', '  '], /--out needs a value, not a blank one/],
+            [['restore-download', 'live', 'latest', '--out', '--json'], /--out needs a value, not the option --json/],
+            [['restore-download', 'live', 'latest', '--from-host='], /--from-host needs a value, not a blank one/],
+            [['restore-download', 'live', 'latest', '--from-host', '--out', '/root/x'], /--from-host needs a value, not the option --out/],
+            [['restore-download', 'live', 'latest', '--from-host', '..'], /--from-host "\.\." is not a host name; nothing was done/],
+            [['restore-download', 'live', 'latest', '--from-host', 'a/b'], /--from-host "a\/b" is not a host name/],
+            [['restore-download', 'live', 'latest', '--backup-env='], /--backup-env needs a value, not a blank one/],
+            [['restore-download', '', 'latest'], /restore-download needs a <service>; nothing was done/],
+        ];
+        const files = host.files.size;
+        for (const [argv, pattern] of cases) {
+            const calls = host.calls.length;
+            const sent = host.s3.sent.length;
+            const configs = host.s3Configs.length;
+            const r = await host.cli(...argv);
+            assert.strictEqual(r.code, 1, `${JSON.stringify(argv)}: ${r.out}`);
+            assert.match(r.out, pattern, JSON.stringify(argv));
+            assert.match(r.out, /nothing was done/, JSON.stringify(argv));
+            assert.strictEqual(host.calls.length, calls, `${JSON.stringify(argv)} ran a command`);
+            assert.strictEqual(host.s3.sent.length, sent, `${JSON.stringify(argv)} reached the bucket`);
+            assert.strictEqual(host.s3Configs.length, configs, `${JSON.stringify(argv)} read the backup env`);
+        }
+        assert.strictEqual(host.files.size, files, 'a refused call wrote nothing');
+        assert.ok(!dirsOf(host, '/var/lib/openvibe-restore').length, 'nothing went to the default directory');
+        // What it takes still works, written either way.
+        const ok = await host.cli('restore-download', 'live', 'latest', '--from-host', 'fake-host', '--backup-env', '/etc/openvibe/backup.env', '--out=/root/r-ok', '--json');
+        assert.strictEqual(ok.code, 0, ok.out);
+        assert.strictEqual(JSON.parse(ok.out).dir, '/root/r-ok');
+        assert.strictEqual(JSON.parse(ok.out).host, 'fake-host');
+    }),
+
     test('restore-download refuses a tampered object, a forged manifest and a run that lacks the service', async () => {
         const host = backupHost();
         await host.cli('backup', '--all', '--offsite');
