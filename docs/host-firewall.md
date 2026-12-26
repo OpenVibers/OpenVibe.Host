@@ -112,7 +112,8 @@ stop it and re-apply `deploy/stalwart/apply.js` before opening anything.
 [host.example.json](../host.example.json) carries a `firewall` block as the model: `management` (the ports a
 policy must keep open, 22/tcp), `verify` (the approved outside TCP probe: `argv[0]` runs here and has a machine you
 control elsewhere open a plain TCP connection to the public address and port; exit 0 reached, 1 refused, anything
-else no answer), `confirmSeconds`, and `recovery` (the provider's out-of-band console). ovhost ships no probe.
+else no answer), `confirmSeconds`, and `recovery` (the provider's out-of-band console). The approved probe is
+[deploy/scripts/outside-tcp-probe.sh](../deploy/scripts/outside-tcp-probe.sh) (below).
 
 `sudo ovhost validate host` reads that block and runs nothing. It warns, without failing, when the probe file is
 missing or not executable by `verify.as` (the user it runs as; root without it), when it is a `#!` script that user
@@ -121,3 +122,34 @@ can rewrite the probe or replace it by writing to a directory on its way, its sy
 exits decides whether a policy is kept), when no probe is declared, or when no recovery path is named. Without a block it only
 says so. Putting a `firewall` block into production's `/etc/openvibe/host.json`, and switching a firewall on, stay
 the owner's decision.
+
+## The outside TCP probe
+
+`deploy/scripts/outside-tcp-probe.sh` is the approved check from another machine that `firewall.verify` names.
+Install a root-owned copy, not a link into a checkout (`ovhost validate host` warns when anyone but root or
+`verify.as` can rewrite the probe or a directory on its way, a link's target included):
+
+```
+sudo install -o root -g root -m 0755 deploy/scripts/outside-tcp-probe.sh /usr/local/bin/ov-outside-tcp-probe
+```
+
+Nothing runs it on a schedule, and installing it changes no rule.
+
+```
+ov-outside-tcp-probe [--via <ssh target>] [--timeout <seconds>] <public address> <port>
+```
+
+- It runs on the host. Over SSH it has a machine the owner controls (the observer) open one plain TCP connection
+  to the address and port, and close it at once. No data is sent. The observer is the `ov-outside-probe` Host alias
+  in the probe user's `~/.ssh/config`, or `--via user@host`. SSH runs with `BatchMode` and
+  `StrictHostKeyChecking`, so there is no password prompt and an unknown observer key is no answer. The observer
+  needs only `sh`, `bash` and `timeout`: the check is sent on stdin.
+- Exit 0 reached, 1 refused, 3 no answer, 2 usage. No answer covers a connect that timed out (a drop, or the
+  observer's own path), an observer SSH could not reach, and any reply that is not exactly one result line the
+  probe sent. Only 0 and 1 are about the host: a blocked observer path does not prove the host failed.
+- The address must be an IP literal that is not loopback or unspecified (no `127.*`, `0.*`, `::`, `::1`,
+  `::ffff:7f..`, no short or octal forms). An observer with this host's `/etc/machine-id` is no answer: a
+  connection from the host to itself never crosses its firewall. A host whose own `/etc/machine-id` is missing or
+  empty could not tell such an observer apart, so it is no answer too (exit 3, before SSH runs).
+- `--timeout` is the observer's connect timeout (1-60 s, default 5). The probe always ends within that + 12 s, so
+  keep `firewall.verify.timeoutSeconds` above it (the default 20 fits the default 5).
