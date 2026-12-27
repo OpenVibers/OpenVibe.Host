@@ -57,7 +57,10 @@ const staleMark = (p, now) => (isStale(p.checked_at, now) ? ', <span class="hc-s
 const checkedText = (p, now) => `${esc(day(p.checked_at) || 'unknown')}${staleMark(p, now)}`;
 const or = (v) => (v == null ? UNKNOWN : esc(v));
 const kindName = (k) => (KINDS.find(([v]) => v === k) || [k, k])[1];
-const link = (href, label, cls = '') => `<a href="${esc(href)}"${cls ? ` class="${cls}"` : ''}>${label}</a>`;
+const link = (href, label, cls = '') => {
+    const content = typeof label === 'string' && label.endsWith(arrowRight) ? `<span>${label.slice(0, -arrowRight.length).trimEnd()}</span>${arrowRight}` : label;
+    return `<a href="${esc(href)}"${cls ? ` class="${cls}"` : ''}>${content}</a>`;
+};
 // Market outcome 7: every outbound link says what it earns us, in the page's own words. A link with no affiliate
 // deal says so; an affiliate link says we earn a commission and keeps the provider's own note beside it.
 const EARN_AFFILIATE = 'We earn a commission on this link.';
