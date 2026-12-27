@@ -426,7 +426,7 @@ Part of the [OpenVibe network](https://openvibe.network). Built in the open by [
 <!-- versions:start -->
 - openvibe-contracts: v0.511.0
 - openvibe-sdk: v0.256.0
-- openvibe-shared: v4.537.0
+- openvibe-shared: v4.540.0
 - openvibe-publishing: v1.18.0
 <!-- versions:end -->
 ---
