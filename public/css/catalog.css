@@ -62,6 +62,9 @@
 .hc-rules { margin: .4rem 0 .8rem; padding-left: 1.2rem; }
 .hc-rules li { margin: .25rem 0; }
 .hc-more { margin: 1rem 0; }
+.hc-more > a { display: inline-flex; align-items: center; gap: .25em; }
+.hc-more svg { display: block; flex: none; }
+.hc-more > a > span { line-height: 1; text-box-trim: trim-both; text-box-edge: ex alphabetic; }
 .hc-links { margin: 1.25rem 0; color: var(--hs-muted); }
 .hc-disclosure { margin: 1.25rem 0; padding: .7rem .9rem; border-radius: 8px; background: var(--hs-card); border-left: 3px solid var(--hs-warn); color: var(--hs-muted); font-size: 14px; }
 .hc-button-quiet { background: transparent; color: var(--hs-fg); box-shadow: inset 0 0 0 1px var(--hs-line); }
