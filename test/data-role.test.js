@@ -182,6 +182,49 @@ runTests([
             assert.strictEqual(fs.statSync(env).mode & 0o777, 0o600);
         } finally { fs.rmSync(root, { recursive: true, force: true }); }
     }),
+    test('add-service.sh leaves the env file root\'s alone (0600), also when it was there before with a wider mode', () => {
+        const root = fs.mkdtempSync(path.join(require('os').tmpdir(), 'data-add-'));
+        try {
+            const role = path.join(root, 'role'), bin = path.join(root, 'bin'), calls = path.join(root, 'calls.log');
+            fs.mkdirSync(role); fs.mkdirSync(bin);
+            for (const d of ['openvibe', 'valkey']) fs.mkdirSync(path.join(root, 'etc', d), { recursive: true });
+            const jail = (t) => t.replace(/(["'= (])\/(etc|var|usr\/local)\//g, `$1${root}/$2/`);
+            for (const f of ['add-service.sh', 'lib.sh']) fs.writeFileSync(path.join(role, f), jail(read(f)), { mode: 0o755 });
+            for (const f of ['add-service.sh', 'lib.sh']) assert.ok(!/["'= (>]\/(etc|var|usr\/local)\//.test(fs.readFileSync(path.join(role, f), 'utf8')), `every path in ${f} is in the sandbox`);
+            // root without being root: id says 0, ownership changes are recorded, the database and Valkey only listen.
+            const realInstall = spawnSync('sh', ['-c', 'command -v install'], { encoding: 'utf8' }).stdout.trim();
+            fs.writeFileSync(path.join(bin, 'id'), '#!/bin/sh\necho 0\n', { mode: 0o755 });
+            fs.writeFileSync(path.join(bin, 'chown'), `#!/bin/sh\necho "chown $*" >> '${calls}'\n`, { mode: 0o755 });
+            fs.writeFileSync(path.join(bin, 'runuser'), '#!/bin/sh\ncat > /dev/null\n', { mode: 0o755 });
+            fs.writeFileSync(path.join(bin, 'valkey-cli'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+            fs.writeFileSync(path.join(bin, 'install'), `#!/usr/bin/env bash\na=(); while [ $# -gt 0 ]; do case $1 in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done\nexec '${realInstall}' "\${a[@]}"\n`, { mode: 0o755 });
+            const run = (env) => spawnSync('bash', [path.join(role, 'add-service.sh'), 'live', '--env-file', env], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+            const settled = (env, why) => {
+                const r = run(env);
+                assert.strictEqual(r.status, 0, `${why}: ${r.stderr}${r.stdout}`);
+                assert.strictEqual(fs.statSync(env).mode & 0o777, 0o600, `${why}: mode`);
+                assert.ok(fs.readFileSync(calls, 'utf8').split('\n').includes(`chown root:root ${env}`), `${why}: owned by root`);
+                const text = fs.readFileSync(env, 'utf8');
+                for (const k of ['DATABASE_URL', 'DATABASE_DIRECT_URL', 'VALKEY_URL', 'VALKEY_PREFIX']) assert.match(text, new RegExp(`^${k}=.+$`, 'm'), `${why}: ${k}`);
+                assert.doesNotMatch(r.stdout + r.stderr, /postgresql:\/\/|redis:\/\//, `${why}: no URL is printed`);
+                return { r, text };
+            };
+            // A file the operator made by hand with the usual 0644: the settings land in it and it is root's alone.
+            const open = path.join(root, 'etc', 'openvibe', 'live.env');
+            fs.writeFileSync(open, 'NODE_ENV=production\nDATABASE_URL=postgresql://old\n'); fs.chmodSync(open, 0o644);
+            const { r, text } = settled(open, 'a 0644 file');
+            assert.match(text, /^NODE_ENV=production$/m, 'the other settings stay');
+            assert.doesNotMatch(text, /postgresql:\/\/old/, 'the old URL is replaced in place');
+            assert.match(r.stdout, /live\.env is now root:root 600 \(was \S+ 644\)/, 'the operator is told');
+            // A group-readable one too; running again leaves it as it is.
+            const grp = path.join(root, 'etc', 'openvibe', 'live-prod.env');
+            fs.writeFileSync(grp, 'NODE_ENV=production\n'); fs.chmodSync(grp, 0o640);
+            settled(grp, 'a 0640 file');
+            settled(grp, 'a second run');
+            // A missing file is created that way, as before.
+            settled(path.join(root, 'etc', 'openvibe', 'new.env'), 'a new file');
+        } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    }),
     test('exporters bind loopback, archiving goes through pgBackRest, and secrets are never echoed', () => {
         const p = read('provision.sh');
         for (const port of ['9187', '9121', '9127']) assert.match(p, new RegExp(`127\\.0\\.0\\.1:${port}|127\\.0\\.0\\.1 *:?${port}`));
