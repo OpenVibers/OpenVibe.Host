@@ -8,6 +8,7 @@ const path = require('path');
 
 const rules = fs.readFileSync(path.join(__dirname, '..', 'deploy', 'prometheus', 'openvibe-rules.yml'), 'utf8');
 assert.ok(/alert: OpenVibeAiAbuseThrottling\n/.test(rules), 'the abuse alert exists');
+assert.ok(/alert: OpenVibePageCounterSilent\n\s+expr: report_page_counter_silent == 1\n\s+for: 1m\n\s+labels: \{ severity: page \}/.test(rules), 'a silent page counter pages the operator after Report detects the gap');
 assert.ok(/expr: sum\(ai_abuse_throttles\) > 20/.test(rules), 'it reads the AI gauge');
 assert.ok(/alert: OpenVibeAiAbuseThrottling[\s\S]{0,200}severity: ticket/.test(rules), 'it opens a review item, never a page');
 assert.ok(/alert: OpenVibeAiProviderBalanceLow\n/.test(rules) && /alert: OpenVibeAiGpuInstanceNotDestroyed\n/.test(rules), 'the earlier AI alerts are untouched');

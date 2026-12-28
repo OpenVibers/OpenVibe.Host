@@ -74,6 +74,14 @@ groups:
         labels: { severity: ticket }
         annotations:
           summary: '{{ $labels.agent }} is asking {{ $labels.host }} for {{ $value | printf "%.0f" }} requests a minute: see openvibe.report/traffic'
+      # Report compares Network's browser page counter with its nginx page-request aggregate every minute.
+      # It needs 45 minutes without a new count and at least 100 new browser-like requests before setting this gauge.
+      - alert: OpenVibePageCounterSilent
+        expr: report_page_counter_silent == 1
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: 'Network page views have stopped advancing while Report still sees page requests: check openvibe.report/stats/counting and the page beacon'
       # OpenVibe.Live's transcription (Live server/ai/media-analysis.js): OpenVibe.AI delivers a window whose words read
       # as the hard floor's minors line flagged instead of dropping it (AI #597; the line reads a child and a bare body
       # within 300 characters, AI #599). A ticket, not a page: a person reviews it. The journal of openvibe-live names
