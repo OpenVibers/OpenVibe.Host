@@ -23,7 +23,7 @@
   "events": {
     "envFile": "/etc/openvibe/host.env"
   },
-  "_firewall": "The host firewall (docs/host-firewall.md). management: the ports a policy must keep open (SSH). verify.argv[0] is the approved outside TCP probe: run here as verify.as, it has a machine you control elsewhere open a plain TCP connection to the public address and port, and exits 0 reached, 1 refused, anything else no answer (a blocked observer does not prove the host failed). ovhost ships no probe; `ovhost validate host` warns while the file is missing. recovery is the way back if a rollback fails: the provider's out-of-band console. This block only describes; turning a firewall on stays the owner's decision. 203.0.113.10 is a documentation address: use the host's own.",
+  "_firewall": "The host firewall (docs/host-firewall.md). management: the ports a policy must keep open (SSH). verify.argv[0] is the approved outside TCP probe: run here as verify.as, it has a machine you control elsewhere open a plain TCP connection to the public address and port, and exits 0 reached, 1 refused, anything else no answer (a blocked observer does not prove the host failed). The approved probe is deploy/scripts/outside-tcp-probe.sh, installed as a root-owned copy (sudo install -o root -g root -m 0755 deploy/scripts/outside-tcp-probe.sh /usr/local/bin/ov-outside-tcp-probe); `ovhost validate host` warns while the file is missing. recovery is the way back if a rollback fails: the provider's out-of-band console. This block only describes; turning a firewall on stays the owner's decision. 203.0.113.10 is a documentation address: use the host's own.",
   "firewall": {
     "management": [
       {
