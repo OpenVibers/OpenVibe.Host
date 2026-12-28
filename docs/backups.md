@@ -58,7 +58,9 @@ reaches the bucket as `<service>/<name>.dump.ovbk` and is restored by `restore-d
 space falls toward that line while it runs. A dump that cannot start waits: the run stays good, pgBackRest holds the
 database, and the next run tries again. One dump runs on the host at a time, whichever command started it
 (`backup --all`, the backup before a deploy, or `ovhost backup <service>`), under `<stateDir>/locks/_dump.lock`. A
-dump that finds another one running waits as well, so the first one finishes and is kept.
+dump that finds another one running waits as well, so the first one finishes and is kept. A lock left by an ovhost that
+has exited is taken over by one process only (it claims that very record first; a second one finding it waits), and a
+holder lets go only of its own record.
 
 **Metrics and alerts.** The run rewrites `/var/lib/prometheus/node-exporter/openvibe_backup.prom` for
 node_exporter's textfile collector:
