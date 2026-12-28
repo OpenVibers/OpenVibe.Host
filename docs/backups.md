@@ -54,6 +54,12 @@ The off-site code encrypts and uploads each `.dump`, so the archive
 reaches the bucket as `<service>/<name>.dump.ovbk` and is restored by `restore-download` unchanged.
 `pg_restore --list` proves a `.dump` is a readable archive.
 
+**Room on the disk.** A dump starts only when 15 GiB would still be free after it, and it is ended if the free
+space falls toward that line while it runs. A dump that cannot start waits: the run stays good, pgBackRest holds the
+database, and the next run tries again. One dump runs on the host at a time, whichever command started it
+(`backup --all`, the backup before a deploy, or `ovhost backup <service>`), under `<stateDir>/locks/_dump.lock`. A
+dump that finds another one running waits as well, so the first one finishes and is kept.
+
 **Metrics and alerts.** The run rewrites `/var/lib/prometheus/node-exporter/openvibe_backup.prom` for
 node_exporter's textfile collector:
 

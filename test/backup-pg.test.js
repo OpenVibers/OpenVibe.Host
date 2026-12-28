@@ -430,6 +430,65 @@ runTests([
         assert.ok(!/openvibe_backup_dumps_postponed/.test(host.read(PROM)), 'no count of all the waiting ones');
     }),
 
+    test('one dump on the host at a time: a backup started while another dump runs waits, and the first one is kept', async () => {
+        const host = pgHost();
+        host.alivePids.add(process.pid);
+        const lockFile = `${STATE}/locks/_dump.lock`;
+        host.statfsFree = 60 * GB;                                   // room for either dump alone, not for both
+        host.psqlHandler = (database, sql) => (/pg_database_size/.test(sql) ? [{ bytes: String(25 * GB) }] : undefined);
+        host.dumpBytes = () => 25 * GB;
+        let inner = null;
+        host.whileDumping = async (db) => {
+            if (db === 'ov_trade' && !inner) {
+                assert.ok(host.files.has(lockFile), 'the dump lock is held while pg_dump runs');
+                inner = await host.cli('backup', 'live');            // a manual or pre-deploy backup, started meanwhile
+            }
+            if (db === 'ov_live') host.statfsFree = 10 * GB;         // both writing at once would take the 15 GiB
+        };
+        const r = await host.cli('backup', 'trade');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.strictEqual(inner && inner.code, 0, inner && inner.out);
+        assert.deepStrictEqual(host.dumps.map((d) => d.database), ['ov_trade'], 'the second dump never started');
+        const [live] = lastRecord(host, 'live').files;
+        assert.deepStrictEqual([live.postponed, live.file, live.endedAt], [true, undefined, undefined]);
+        assert.match(live.skipped, /another database dump is running on this host/);
+        const trade = lastRecord(host, 'trade');
+        assert.ok(trade.files[0].file && host.files.has(`${trade.dir}/trade.dump`), 'the first dump finished and is kept');
+        assert.ok(!host.files.has(lockFile), 'the lock is let go after the dump');
+        // Still due: the next run dumps it.
+        host.whileDumping = null;
+        assert.strictEqual((await host.cli('backup', 'live')).code, 0);
+        assert.ok(lastRecord(host, 'live').files[0].file, 'live is dumped once the other dump is done');
+        assert.ok(!host.files.has(lockFile));
+    }),
+
+    test('the dump lock: held by another running ovhost it waits, left by a dead one it is taken, and one that cannot be taken is a failure', async () => {
+        const lockFile = `${STATE}/locks/_dump.lock`;
+        const held = pgHost();
+        held.alivePids.add(4242);
+        held.put(lockFile, JSON.stringify({ pid: 4242, at: new Date(held.exec.now()).toISOString() }));
+        assert.strictEqual((await held.cli('backup', 'trade')).code, 0);
+        assert.strictEqual(held.dumps.length, 0, 'no pg_dump while another one runs');
+        assert.match(lastRecord(held, 'trade').files[0].skipped, /another database dump is running on this host/);
+        assert.ok(held.files.has(lockFile), 'the other one keeps its lock');
+
+        const dead = pgHost();
+        dead.put(lockFile, JSON.stringify({ pid: 4243, at: new Date(dead.exec.now()).toISOString() }));
+        assert.strictEqual((await dead.cli('backup', 'trade')).code, 0);
+        assert.ok(lastRecord(dead, 'trade').files[0].file, 'a lock left by a process that is gone does not hold a dump up');
+        assert.ok(!dead.files.has(lockFile));
+
+        const broken = pgHost();
+        const create = broken.exec.createExclusive;
+        broken.exec.createExclusive = async (p, body) => { if (p === lockFile) throw new Error('EROFS: read-only file system'); return create(p, body); };
+        const b = await broken.cli('backup', 'trade');
+        assert.strictEqual(b.code, 2, b.out);
+        assert.strictEqual(broken.dumps.length, 0, 'no pg_dump without the lock');
+        const [f] = lastRecord(broken, 'trade').files;
+        assert.deepStrictEqual([f.postponed, f.file], [undefined, undefined]);
+        assert.match(f.error, /the dump lock could not be taken: EROFS/);
+    }),
+
     test('staging ownership: postgres owns the directory while pg_dump runs; all dumps use postgres', async () => {
         const host = pgHost();
         const stages = [];
