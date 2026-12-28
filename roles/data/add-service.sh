@@ -75,7 +75,12 @@ if ! cmp -s "$TMP/users.acl" /etc/valkey/users.acl; then
 fi
 
 # ── The service's env file: four settings, replaced in place ────────────────────────────────
+# The file carries the service's passwords, so it is root's alone (root:root, 0600) before one is written: a new file
+# is made that way, and one that was already there with another owner or mode is set to it.
 [ -f "$ENV_FILE" ] || { install -m 600 /dev/null "$ENV_FILE"; log "created $ENV_FILE"; }
+WAS=$(stat -c '%U:%G %a' "$ENV_FILE")
+chown root:root "$ENV_FILE"; chmod 600 "$ENV_FILE"
+[ "$WAS" = "root:root 600" ] || log "$ENV_FILE is now root:root 600 (was $WAS)"
 set_env() {
     local k=$1 v=$2
     if grep -qE "^$k=" "$ENV_FILE"; then

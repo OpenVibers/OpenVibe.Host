@@ -12,4 +12,4 @@ Before anything is written, ovhost checks where the output goes and which databa
 
 `add-service.sh` itself also stops (exit 2, before the root check and before any write) on an argument it does not take: anything other than `<service>` or `<service> --env-file <absolute path>`.
 
-The role creates the PostgreSQL database and roles, a Valkey user, and sets `DATABASE_URL`, `DATABASE_DIRECT_URL`, `VALKEY_URL` and `VALKEY_PREFIX` in the service env file. It is idempotent and prints setting names rather than values. ovhost redacts connection URLs and password assignments from command output.
+The role creates the PostgreSQL database and roles, a Valkey user, and sets `DATABASE_URL`, `DATABASE_DIRECT_URL`, `VALKEY_URL` and `VALKEY_PREFIX` in the service env file. Before it writes them, the env file is set to root:root, mode 0600, whether the role created it or it was already there (it says so when it changed an owner or mode). It is idempotent and prints setting names rather than values. ovhost redacts connection URLs and password assignments from command output.
