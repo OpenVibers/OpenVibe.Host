@@ -9,6 +9,7 @@ const assert = require('assert');
 const path = require('path');
 const { scenario, test, runTests } = require('./helpers');
 const { normalise } = require('../lib/inventory');
+const lock = require('../lib/lock');
 
 const DAY = 86400000;
 const GB = 1e9;
@@ -428,6 +429,138 @@ runTests([
         const since = (db) => Number(new RegExp(`^openvibe_backup_dump_waiting_since_timestamp_seconds\\{service="trade",database="${db}"\\} (\\d+)$`, 'm').exec(host.read(PROM))?.[1]);
         assert.deepStrictEqual([since('ov_ledger'), since('ov_trade')], [Math.floor(t0 / 1000), Math.floor((t0 + 8 * DAY) / 1000)]);
         assert.ok(!/openvibe_backup_dumps_postponed/.test(host.read(PROM)), 'no count of all the waiting ones');
+    }),
+
+    test('one dump on the host at a time: a backup started while another dump runs waits, and the first one is kept', async () => {
+        const host = pgHost();
+        host.alivePids.add(process.pid);
+        const lockFile = `${STATE}/locks/_dump.lock`;
+        host.statfsFree = 60 * GB;                                   // room for either dump alone, not for both
+        host.psqlHandler = (database, sql) => (/pg_database_size/.test(sql) ? [{ bytes: String(25 * GB) }] : undefined);
+        host.dumpBytes = () => 25 * GB;
+        let inner = null;
+        host.whileDumping = async (db) => {
+            if (db === 'ov_trade' && !inner) {
+                assert.ok(host.files.has(lockFile), 'the dump lock is held while pg_dump runs');
+                inner = await host.cli('backup', 'live');            // a manual or pre-deploy backup, started meanwhile
+            }
+            if (db === 'ov_live') host.statfsFree = 10 * GB;         // both writing at once would take the 15 GiB
+        };
+        const r = await host.cli('backup', 'trade');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.strictEqual(inner && inner.code, 0, inner && inner.out);
+        assert.deepStrictEqual(host.dumps.map((d) => d.database), ['ov_trade'], 'the second dump never started');
+        const [live] = lastRecord(host, 'live').files;
+        assert.deepStrictEqual([live.postponed, live.file, live.endedAt], [true, undefined, undefined]);
+        assert.match(live.skipped, /another database dump is running on this host/);
+        const trade = lastRecord(host, 'trade');
+        assert.ok(trade.files[0].file && host.files.has(`${trade.dir}/trade.dump`), 'the first dump finished and is kept');
+        assert.ok(!host.files.has(lockFile), 'the lock is let go after the dump');
+        // Still due: the next run dumps it.
+        host.whileDumping = null;
+        assert.strictEqual((await host.cli('backup', 'live')).code, 0);
+        assert.ok(lastRecord(host, 'live').files[0].file, 'live is dumped once the other dump is done');
+        assert.ok(!host.files.has(lockFile));
+    }),
+
+    test('the dump lock: held by another running ovhost it waits, left by a dead one it is taken, and one that cannot be taken is a failure', async () => {
+        const lockFile = `${STATE}/locks/_dump.lock`;
+        const held = pgHost();
+        held.alivePids.add(4242);
+        held.put(lockFile, JSON.stringify({ pid: 4242, at: new Date(held.exec.now()).toISOString() }));
+        assert.strictEqual((await held.cli('backup', 'trade')).code, 0);
+        assert.strictEqual(held.dumps.length, 0, 'no pg_dump while another one runs');
+        assert.match(lastRecord(held, 'trade').files[0].skipped, /another database dump is running on this host/);
+        assert.ok(held.files.has(lockFile), 'the other one keeps its lock');
+
+        const dead = pgHost();
+        dead.put(lockFile, JSON.stringify({ pid: 4243, at: new Date(dead.exec.now()).toISOString() }));
+        assert.strictEqual((await dead.cli('backup', 'trade')).code, 0);
+        assert.ok(lastRecord(dead, 'trade').files[0].file, 'a lock left by a process that is gone does not hold a dump up');
+        assert.ok(!dead.files.has(lockFile));
+
+        const broken = pgHost();
+        const create = broken.exec.createExclusive;
+        broken.exec.createExclusive = async (p, body) => { if (p === lockFile) throw new Error('EROFS: read-only file system'); return create(p, body); };
+        const b = await broken.cli('backup', 'trade');
+        assert.strictEqual(b.code, 2, b.out);
+        assert.strictEqual(broken.dumps.length, 0, 'no pg_dump without the lock');
+        const [f] = lastRecord(broken, 'trade').files;
+        assert.deepStrictEqual([f.postponed, f.file], [undefined, undefined]);
+        assert.match(f.error, /the dump lock could not be taken: EROFS/);
+    }),
+
+    test('two concurrent stale-lock recoveries: one takes the dump lock, the other is held off, and a late release leaves the next owner\'s lock', async () => {
+        const lockFile = `${STATE}/locks/_dump.lock`;
+        const stale = () => JSON.stringify({ pid: 4243, at: new Date(host.exec.now()).toISOString() });   // left by a dump that died
+        // The second of two that found the same stale record decides only once the first has made its own lock: the
+        // interleaving in which a blind remove takes the first one's lock away.
+        const interleave = () => {
+            let tookLock;
+            const took = new Promise((resolve) => { tookLock = resolve; });
+            let staleChecks = 0;
+            const { pidAlive, createExclusive } = host.exec;
+            host.exec.pidAlive = async (pid) => { if (pid === 4243 && ++staleChecks === 2) await took; return pidAlive(pid); };
+            host.exec.createExclusive = async (p, body) => { const ok = await createExclusive(p, body); if (ok && p === lockFile) tookLock(); return ok; };
+            return () => Object.assign(host.exec, { pidAlive, createExclusive });
+        };
+        const host = pgHost();
+        host.alivePids.add(5001);
+        host.alivePids.add(5002);
+        host.put(lockFile, stale());
+        let undo = interleave();
+        const tries = await Promise.allSettled([lock.acquire(host.exec, host.inv, '_dump', 5001), lock.acquire(host.exec, host.inv, '_dump', 5002)]);
+        undo();
+        const won = tries.filter((t) => t.status === 'fulfilled');
+        assert.strictEqual(won.length, 1, 'exactly one of the two holds the lock');
+        const lost = tries.find((t) => t.status === 'rejected');
+        assert.ok(lost.reason instanceof lock.LockedError, String(lost.reason));
+        assert.match(lost.reason.message, /another ovhost operation on _dump is running \(pid 5001/);
+        assert.strictEqual(JSON.parse(host.read(lockFile)).pid, 5001);
+        await assert.rejects(lock.acquire(host.exec, host.inv, '_dump', 5002), lock.LockedError, 'a later try is held off by the live owner');
+        assert.ok(![...host.files.keys()].some((p) => p.includes('_dump.lock.claim-')), 'no claim is left behind');
+
+        // The owner dies with the lock; the next one takes it over; the first one's late release must not remove it.
+        host.alivePids.delete(5001);
+        const next = await lock.acquire(host.exec, host.inv, '_dump', 5002);
+        assert.strictEqual(next.recoveredStale, true);
+        await won[0].value.release();
+        assert.strictEqual(host.read(lockFile) && JSON.parse(host.read(lockFile)).pid, 5002, 'the next owner keeps its lock');
+        await next.release();
+        assert.ok(!host.files.has(lockFile), 'its own release lets go');
+
+        // A lock that cannot be read is not a free one: the error comes back and the record stays.
+        host.put(lockFile, stale());
+        const { readFile } = host.exec;
+        host.exec.readFile = async (p) => { if (p === lockFile) throw new Error('EIO: i/o error'); return readFile(p); };
+        await assert.rejects(lock.acquire(host.exec, host.inv, '_dump', 5002), (err) => !(err instanceof lock.LockedError) && /EIO/.test(err.message));
+        host.exec.readFile = readFile;
+        assert.strictEqual(JSON.parse(host.read(lockFile)).pid, 4243, 'the unread lock is left as it was');
+        host.files.delete(lockFile);
+
+        // Through ovhost itself: two backups that find the same stale lock at once run one dump; the other waits.
+        host.put(lockFile, stale());
+        host.alivePids.add(process.pid);
+        host.psqlHandler = (database, sql) => (/pg_database_size/.test(sql) ? [{ bytes: String(1 * GB) }] : undefined);
+        host.dumpBytes = () => 1 * GB;
+        undo = interleave();
+        let secondDump;
+        const secondDumped = new Promise((resolve) => { secondDump = resolve; });
+        const runs = { trade: host.cli('backup', 'trade'), live: host.cli('backup', 'live') };
+        let first = null;
+        host.whileDumping = async (db) => {
+            // The first dump runs until the other backup is done or dumps beside it.
+            if (first) { secondDump(); return; }
+            first = db;
+            await Promise.race([secondDumped, db === 'ov_trade' ? runs.live : runs.trade]);
+        };
+        const done = await Promise.all([runs.trade, runs.live]);
+        undo();
+        for (const r of done) assert.strictEqual(r.code, 0, r.out);
+        assert.strictEqual(host.dumps.length, 1, 'one pg_dump on the host at a time');
+        const waited = ['trade', 'live'].find((id) => lastRecord(host, id).files[0].postponed);
+        assert.match(lastRecord(host, waited).files[0].skipped, /another database dump is running on this host/);
+        assert.ok(!host.files.has(lockFile), 'the dump that ran let go');
     }),
 
     test('staging ownership: postgres owns the directory while pg_dump runs; all dumps use postgres', async () => {
