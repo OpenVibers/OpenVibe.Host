@@ -19,7 +19,8 @@ The plane is an auxiliary unit of `live` with a `pinned` block (`host.example.js
 | `env` | `LIVE_MEDIA_PLANE_SOCKET=/run/openvibe-live-media/plane.sock` | added when missing |
 | `protocolFile` | `server/media-plane/client.js` | where a release says its `PROTOCOL` (the wire's version) |
 
-A pinned unit has no `unitSources` entry, so no Live deploy installs it, enables it or restarts it. `plan live` lists
+A pinned unit has no `unitSources` entry, and no `restartOn` or `applyOn` (the inventory refuses them: a Live deploy
+would restart the plane and drop everybody on it), so no Live deploy installs it, enables it or restarts it. `plan live` lists
 it on a line of its own (`pinned`), not with the units a deploy installs.
 
 ## Installing it
@@ -48,7 +49,8 @@ an install and a Live deploy, never run at once. It refuses, and changes nothing
 - a Live deploy or another install holds the lock;
 - the secret is missing or empty while the plane runs. A new secret would not be the one the running plane holds, and
   Live would read the new one at its next restart, so the two would refuse each other. Put the line back, or, once
-  nobody is on the plane, stop it (`sudo systemctl stop openvibe-live-media`) and install again;
+  nobody is on the plane, stop it (`sudo systemctl stop openvibe-live-media`) and install again. A plane that is still
+  stopping (`deactivating`) counts as running: wait until it has stopped;
 - the name is unknown, or Live's env file does not exist;
 - the release has no examples;
 - the unit does not run from the link.
@@ -59,8 +61,9 @@ Each of these is a warning, so a Live deploy still goes on:
 - the plane is not installed;
 - the secret is missing or empty;
 - the link is missing or points at a release that is gone (the plane cannot start again);
-- the plane is more than two protocol versions behind Live's `current` (one or two behind is a note). Any difference
-  means Live does not use the plane until it is updated.
+- the plane speaks another protocol version than Live's `current`, behind or ahead (ahead: Live was rolled back
+  while the plane stayed). Any difference means Live does not use the plane. The version is the `PROTOCOL` constant
+  the protocol file declares and exports; a comment or a string that mentions it is not read.
 
 ## Pruning
 

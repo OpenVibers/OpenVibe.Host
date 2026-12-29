@@ -28,7 +28,7 @@ const PINNED = {
 const FILES = {
     'deploy/systemd/media-plane/openvibe-live-media.service.example': '[Service]\nUser=ubuntu\nWorkingDirectory=/opt/openvibe.live/media-plane\nRuntimeDirectory=openvibe-live-media\n',
     'deploy/systemd/media-plane/openvibe-live.service.d-media-plane.conf.example': '[Unit]\nWants=openvibe-live-media.service\n',
-    'server/media-plane/client.js': 'const PROTOCOL = 1;   // the wire\n',
+    'server/media-plane/client.js': 'const PROTOCOL = 1;   // the wire\nmodule.exports = { PROTOCOL };\n',
     [LOOK]: 'look();',
 };
 
@@ -111,7 +111,7 @@ runTests([
 
     test('restart live-media: the target\'s PROTOCOL must be the running Live\'s; --to names a release; root and the lock', async () => {
         const host = await planeHost();
-        host.push({ 'server/media-plane/client.js': 'const PROTOCOL = 2;\n' }, 'protocol 2');
+        host.push({ 'server/media-plane/client.js': 'const PROTOCOL = 2;\nmodule.exports = { PROTOCOL };\n' }, 'protocol 2');
         assert.strictEqual((await host.cli('deploy', 'live', '--restart')).code, 0);
         host.calls.length = 0;
         let r = await host.cli('restart', 'live-media', '--to', host.r1);

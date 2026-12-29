@@ -154,7 +154,7 @@ for hosted code, or static hosting (moved to OpenVibe.Space on 2026-10-12; `/hos
 - **Inventory** must be root-owned and not group/world-writable when `ovhost` runs as root; relative paths, non-loopback
   probe URLs, non-SELECT probe queries and vhost names with a path are refused. `workerUnits` are never started/stopped
   by ovhost; `auxiliaryUnits` restart only when their `restartOn` path changed; a `pinned` one (Live's media plane) is
-  installed only by `ovhost install <name>`, and its release is never pruned.
+  installed only by `ovhost install <name>`, takes no `restartOn`/`applyOn`, and its release is never pruned.
 - **Lifecycle:** each service's Contracts manifest (≥0.55.0) supplies liveness/shutdown/drains/workers/rollback/
   contracts/leases; the inventory block may override. `validate` fails on a missing field or a deadline longer than a
   unit's stop timeout, and on a different `KillSignal`.

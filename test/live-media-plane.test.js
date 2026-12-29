@@ -8,6 +8,7 @@ const assert = require('assert');
 const { test, runTests } = require('./helpers');
 const { liveHost, SECRET } = require('./strategy-hosts');
 const { normalise } = require('../lib/inventory');
+const { protocolOf } = require('../lib/commands/validate');
 
 const LINK = '/opt/openvibe.live/media-plane';
 const UNIT = '/etc/systemd/system/openvibe-live-media.service';
@@ -38,6 +39,9 @@ async function planeHost() {
     host.calls.length = 0;
     return host;
 }
+
+/** Live's server/media-plane/client.js as it declares and exports its wire version. */
+const client = (n) => `const PROTOCOL = ${n};   // the wire's version: a plane and a Live that differ refuse each other\nmodule.exports = { awayReason, PROTOCOL, SDP_ARG };\n`;
 
 const finding = (r, re) => JSON.parse(r.out).findings.find((f) => re.test(f.message));
 
@@ -205,14 +209,14 @@ runTests([
         unpinned.addUnit('openvibe-live-extra.service', { load: 'not-found' });
         assert.strictEqual(finding(await unpinned.cli('validate', 'live', '--json'), /auxiliary openvibe-live-extra\.service/).level, 'error', 'an unpinned auxiliary unit not loaded is still an error');
 
-        host.push({ 'server/media-plane/client.js': 'const PROTOCOL = 1;\n' }, 'protocol 1');
+        host.push({ 'server/media-plane/client.js': client(1) }, 'protocol 1');
         assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
         assert.strictEqual((await host.cli('install', 'live-media')).code, 0);
         Object.assign(host.units.get('openvibe-live-media.service'), { load: 'loaded', active: 'active', sub: 'running' });
         r = await host.cli('validate', 'live', '--json');
         assert.ok(!finding(r, /LIVE_MEDIA_PLANE_SECRET|protocol|does not exist/), r.out);
 
-        host.push({ 'server/media-plane/client.js': 'const PROTOCOL = 4;   // the wire\n' }, 'protocol 4');
+        host.push({ 'server/media-plane/client.js': client(4) }, 'protocol 4');
         assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
         host.put('/etc/openvibe/live.env', host.read('/etc/openvibe/live.env').replace(/^LIVE_MEDIA_PLANE_SECRET=.*\n/m, ''), { mode: 0o600 });
         r = await host.cli('validate', 'live', '--json');
@@ -231,6 +235,69 @@ runTests([
         assert.ok(target);
     }),
 
+    test('validate live warns on any protocol difference: one behind, and ahead after a rollback of Live', async () => {
+        const host = await planeHost();
+        host.push({ 'server/media-plane/client.js': client(1) }, 'protocol 1');
+        assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
+        host.exec.sleep(1000);
+        host.push({ 'server/media-plane/client.js': client(2) }, 'protocol 2');
+        assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
+        assert.strictEqual((await host.cli('install', 'live-media')).code, 0);
+        Object.assign(host.units.get('openvibe-live-media.service'), { load: 'loaded', active: 'active', sub: 'running' });
+        assert.ok(!finding(await host.cli('validate', 'live', '--json'), /protocol/), 'the same version: nothing to say');
+
+        const r = await host.cli('rollback', 'live');
+        assert.strictEqual(r.code, 0, r.out);
+        const f = finding(await host.cli('validate', 'live', '--json'), /protocol/);
+        assert.ok(f, 'a plane ahead of Live is named');
+        assert.strictEqual(f.level, 'warn');
+        assert.match(f.message, /openvibe-live-media\.service speaks protocol 2, live's current release 1: the plane is 1 version ahead \(live rolled back\?\), and they refuse each other/);
+        assert.deepStrictEqual(host.restarts().filter((u) => u === 'openvibe-live-media.service'), [], 'the rollback left the plane alone');
+
+        host.exec.sleep(1000);
+        host.push({ 'server/media-plane/client.js': client(3) }, 'protocol 3');
+        assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
+        const behind = finding(await host.cli('validate', 'live', '--json'), /protocol/);
+        assert.strictEqual(behind.level, 'warn', 'one version behind is a warning too, not a note');
+        assert.match(behind.message, /speaks protocol 2, live's current release 3: they refuse each other until the plane is updated to a release with 3 \(1 version behind\)/);
+    }),
+
+    test('protocolOf reads the exported constant, not a comment or a string that mentions it first', async () => {
+        const noisy = '// PROTOCOL = 9 was the old wire\n/*\nconst PROTOCOL = 8;\n*/\nconst note = "PROTOCOL = 7";\nconst PROTOCOL = 2; // the wire\nmodule.exports = {\n    note,\n    PROTOCOL,\n};\n';
+        assert.strictEqual(protocolOf(noisy), 2);
+        assert.strictEqual(protocolOf(client(1)), 1, 'Live\'s client.js as it is');
+        assert.strictEqual(protocolOf('export const PROTOCOL = 5;\n'), 5);
+        assert.strictEqual(protocolOf('exports.PROTOCOL = 6;\n'), 6);
+        assert.strictEqual(protocolOf('const PROTOCOL = 3;\nmodule.exports = { other };\n'), null, 'declared, not exported');
+        assert.strictEqual(protocolOf('// PROTOCOL = 9\n'), null);
+        assert.strictEqual(protocolOf(null), null);
+
+        // Through validate: a comment above the real line no longer makes a plane and a Live that agree look apart.
+        const host = await planeHost();
+        host.push({ 'server/media-plane/client.js': client(4) }, 'protocol 4');
+        assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
+        assert.strictEqual((await host.cli('install', 'live-media')).code, 0);
+        Object.assign(host.units.get('openvibe-live-media.service'), { load: 'loaded', active: 'active', sub: 'running' });
+        host.exec.sleep(1000);
+        host.push({ 'server/media-plane/client.js': `// PROTOCOL = 9 is the next wire\n${client(4)}` }, 'a comment');
+        assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
+        assert.ok(!finding(await host.cli('validate', 'live', '--json'), /protocol/), 'both speak 4');
+    }),
+
+    test('a missing secret while the plane is still stopping (deactivating): install refuses, it still holds the old one', async () => {
+        const host = await planeHost();
+        Object.assign(host.units.get('openvibe-live-media.service'), { load: 'loaded', active: 'deactivating', sub: 'stop-sigterm' });
+        const env = host.read('/etc/openvibe/live.env');
+        const r = await host.cli('install', 'live-media');
+        assert.strictEqual(r.code, 1, r.out);
+        assert.match(r.out, /LIVE_MEDIA_PLANE_SECRET is missing or empty in \/etc\/openvibe\/live\.env while openvibe-live-media\.service is still stopping: .*Nothing was done\. .*once it has stopped/);
+        assert.deepStrictEqual(writes(host), []);
+        assert.strictEqual(host.read('/etc/openvibe/live.env'), env, 'no secret made');
+        assert.strictEqual(await host.exec.readlink(LINK), null);
+        Object.assign(host.units.get('openvibe-live-media.service'), { load: 'loaded', active: 'inactive', sub: 'dead' });
+        assert.strictEqual((await host.cli('install', 'live-media')).code, 0, 'once stopped, it makes the secret and starts the plane');
+    }),
+
     test('plan live lists the plane apart: never installed or restarted by the deploy', async () => {
         const host = await planeHost();
         host.push({ 'server/index.js': 'next();' }, 'next');
@@ -244,12 +311,17 @@ runTests([
         assert.deepStrictEqual(plan.pinnedUnits, [{ unit: 'openvibe-live-media.service', name: 'live-media', link: LINK }]);
     }),
 
-    test('the inventory refuses a pinned link outside the service, current itself, and a unitSources entry for it', () => {
+    test('the inventory refuses a pinned link outside the service, current itself, a unitSources entry, restartOn and applyOn for it', () => {
         const entry = (pinned, extra = {}) => ({ services: { live: { repo: '/opt/openvibe.live', owner: 'root', strategy: 'release-layout', units: ['openvibe-live.service'], auxiliaryUnits: [{ ...PINNED, pinned: { ...PINNED.pinned, ...pinned } }], ...extra } } });
         assert.throws(() => normalise(entry({ link: '/opt/other/media-plane' })), /pinned\.link must be a link in \/opt\/openvibe\.live other than current/);
         assert.throws(() => normalise(entry({ link: '/opt/openvibe.live/current' })), /other than current/);
         assert.throws(() => normalise(entry({}, { unitSources: { 'openvibe-live-media.service': 'x.service' } })), /installed by ovhost install live-media/);
         assert.throws(() => normalise(entry({ env: { LIVE_MEDIA_PLANE_SECRET: 'x' } })), /env\.LIVE_MEDIA_PLANE_SECRET must be/);
+        // A deploy of Live would restart the plane (dropping everybody on it) or call it not live yet.
+        const withAux = (extra) => ({ services: { live: { repo: '/opt/openvibe.live', owner: 'root', strategy: 'release-layout', units: ['openvibe-live.service'], auxiliaryUnits: [{ ...PINNED, ...extra }] } } });
+        assert.throws(() => normalise(withAux({ restartOn: ['server/media-plane/'] })), /auxiliaryUnits\.openvibe-live-media\.service\.restartOn: a pinned unit is never restarted or applied by a deploy of live/);
+        assert.throws(() => normalise(withAux({ applyOn: ['deploy/systemd/media-plane/'] })), /auxiliaryUnits\.openvibe-live-media\.service\.applyOn: a pinned unit/);
+        assert.strictEqual(normalise(withAux({ restartOn: [], applyOn: [] })).services.live.auxiliaryUnits[0].restartOn.length, 0, 'empty lists are no reason to refuse');
         assert.strictEqual(normalise(entry({})).services.live.auxiliaryUnits[0].pinned.name, 'live-media');
     }),
 ]);
