@@ -41,6 +41,7 @@ sudo ovhost validate <service> [--manifest <file>]   # env NAMES, units, port, v
 sudo ovhost plan <service> [--to <sha>] [--no-fetch] [--restart]
 sudo ovhost deploy <service> [--wait-idle] [--force] [--restart] [--to <sha>] [--install-units]
 sudo ovhost rollback <service> [--to <sha|release>] [--wait-idle] [--force]
+sudo ovhost install live-media [--dry-run]   # Live's media plane: pinned release, unit + drop-in, secret; restarts nothing (docs/live-media-plane.md)
 sudo ovhost backup --all [--offsite] [--logical] | sudo ovhost drill <service> [--keep]
 sudo ovhost firewall check|apply <policy.json> | sudo ovhost firewall status|rollback   # docs/host-firewall.md
 sudo ovhost incident|maintenance|freeze ... | sudo ovhost alerts relay | sudo ovhost self-update
@@ -151,7 +152,8 @@ for hosted code, or static hosting (moved to OpenVibe.Space on 2026-10-12; `/hos
   2 failed; run as root only.
 - **Inventory** must be root-owned and not group/world-writable when `ovhost` runs as root; relative paths, non-loopback
   probe URLs, non-SELECT probe queries and vhost names with a path are refused. `workerUnits` are never started/stopped
-  by ovhost; `auxiliaryUnits` restart only when their `restartOn` path changed.
+  by ovhost; `auxiliaryUnits` restart only when their `restartOn` path changed; a `pinned` one (Live's media plane) is
+  installed only by `ovhost install <name>`, and its release is never pruned.
 - **Lifecycle:** each service's Contracts manifest (≥0.55.0) supplies liveness/shutdown/drains/workers/rollback/
   contracts/leases; the inventory block may override. `validate` fails on a missing field or a deadline longer than a
   unit's stop timeout, and on a different `KillSignal`.
@@ -196,5 +198,6 @@ and the deploy wrapper. `npm run test:pg` for PostgreSQL. Run the narrowest file
   [docs/release-notifications.md](docs/release-notifications.md), [docs/operator-alerts.md](docs/operator-alerts.md),
   [docs/incidents-and-dns.md](docs/incidents-and-dns.md), [docs/no-502.md](docs/no-502.md),
   [docs/ready-health.md](docs/ready-health.md), [docs/host-firewall.md](docs/host-firewall.md),
-  [docs/threat-review.md](docs/threat-review.md), [docs/launch.md](docs/launch.md), [docs/developer-path.md](docs/developer-path.md).
+  [docs/threat-review.md](docs/threat-review.md), [docs/launch.md](docs/launch.md), [docs/developer-path.md](docs/developer-path.md),
+  [docs/live-media-plane.md](docs/live-media-plane.md).
 - [SECURITY.md](SECURITY.md), [host.example.json](host.example.json).
