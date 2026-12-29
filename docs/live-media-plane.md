@@ -69,12 +69,49 @@ A Live deploy prunes old releases down to `release.keep`. It never removes:
 - the release the plane's process still runs from (`/proc/<pid>/cwd`): after the link moves and before the plane
   restarts, that is the old release.
 
-## Not built yet
+## Restarting it on another release
 
-- `ovhost restart live-media --wait-idle [--to <release>]`: Live's update sequence, through the look
-  (`scripts/media-plane-look.js`) and the same `PROTOCOL` check.
-- The plane in `ovhost status` (its release, whether it is idle, and whether it is attached).
-- Live's deploy idle check counting the streams the plane carries as not in the way.
+```
+sudo ovhost restart live-media --wait-idle             # onto the release current names
+sudo ovhost restart live-media --wait-idle --to <release>
+```
+
+Live's update sequence (OpenVibe.Live `docs/media-plane.md`, "Upgrading the plane itself"), in this order. It holds
+Live's lock from the start to the end, so no Live deploy and no install runs meanwhile.
+
+1. The target release: `--to <release>` (a directory in `releases/`), else the one `current` names. Its
+   `server/media-plane/client.js` must say the same `PROTOCOL` as the release Live's process runs from
+   (`/proc/<pid>/cwd`; `current` when Live is not running). Otherwise Live would refuse the plane, so it refuses
+   (exit 2) and changes nothing. The release must carry `scripts/media-plane-look.js`.
+2. The look, as the service user with Live's env file (`systemd-run --uid=ubuntu -p EnvironmentFile=…`, the target's
+   `media-plane-look.js --idle --json`). Somebody on the plane: without `--wait-idle` it refuses (exit 5); with it,
+   it looks once a minute and says how many streams are on it, until two looks in a row find nobody (Live's drain:
+   `pollSeconds`, `quietChecks`, `waitMaxSeconds`, then exit 5). The second look is the last thing before the switch,
+   so somebody who goes live after the first is waited for. A look that does not answer counts as somebody on the
+   plane, never as nobody. `--force` restarts anyway and says who it drops. A plane that is not running holds nobody.
+3. The link moves to the target (a rename) and the unit restarts, one right after the other.
+4. The look again, every 2 s for up to 30 s: the plane must answer as the target release, and, when Live's
+   `/api/ready` said the switch was on (or `drain`), with Live attached. With the switch off nothing attaches, and
+   nothing is waited for.
+5. A restart that fails, or no attach within 30 s: the link goes back to the old release and the unit restarts from
+   it (exit 3). If that fails too: exit 4, MANUAL INTERVENTION.
+
+## In `ovhost status`
+
+Under Live, one line for the plane: whether the unit runs, the release it runs from (and the one the link names, if
+they differ: a restart is due), idle or how many streams are on it, whether Live is attached and the switch
+(Live's `/api/ready`). `--json` has the same under `auxiliary[].plane`. The plane away while the switch is on is a
+`warning:` line, never a failure. The look needs root; without it the line says so.
+
+## A Live deploy and the streams on the plane
+
+A stream on the plane goes on through a restart of Live, so a Live deploy need not wait for it. With
+`"skipMediaPlaneStreams": true` in Live's `protected` block (`false`, the default, is today's count), the deploy's
+idle check takes Live's `/api/streams` (every live stream) and `/api/ready`'s `media_plane.detail.streams`
+(`plane`: on the plane, `live`: WebRTC on Live's own worker), and waits only for the streams not on the plane:
+RTMP, JSMPEG, and WebRTC begun without it. It counts everybody, as without the flag, when the switch is off, when
+`media_plane` or either count is missing, or when the two answers disagree (more streams on the two workers than
+Live lists). It says how many on the plane it did not wait for.
 
 The unit example belongs to OpenVibe.Live. Its ffmpeg ignores the first stop signal, so without `TimeoutStopSec=5`
 a stop can hold a restream destination for up to 90 s. That line belongs in Live's example.
