@@ -17,9 +17,10 @@ The plane is an auxiliary unit of `live` with a `pinned` block (`host.example.js
 | `dropIns` | `openvibe-live.service.d/media-plane.conf` | Live's drop-in (`Wants=` the plane, writes the socket's directory) |
 | `secret` | `LIVE_MEDIA_PLANE_SECRET` | made when it is missing or empty, and never shown |
 | `env` | `LIVE_MEDIA_PLANE_SOCKET=/run/openvibe-live-media/plane.sock` | added when missing |
+| `protocolFile` | `server/media-plane/client.js` | where a release says its `PROTOCOL` (the wire's version) |
 
-A pinned unit has no `unitSources` entry, so no Live deploy installs it, enables it or restarts it. `validate live`
-says `not installed` (a warning) until it is.
+A pinned unit has no `unitSources` entry, so no Live deploy installs it, enables it or restarts it. `plan live` lists
+it on a line of its own (`pinned`), not with the units a deploy installs.
 
 ## Installing it
 
@@ -41,11 +42,25 @@ The steps, in this order:
 
 It restarts nothing that runs. Live reads its drop-in at its next restart. A plane that is already running keeps
 running, and a changed unit file takes effect at its next restart. Run it again and it changes nothing (`installed
-already, nothing changed`). It refuses, and changes nothing, when:
+already, nothing changed`). It holds Live's lock (the one a Live deploy takes) from before it reads the env file to the end, so two installs, or
+an install and a Live deploy, never run at once. It refuses, and changes nothing, when:
 - it does not run as root;
+- a Live deploy or another install holds the lock;
+- the secret is missing or empty while the plane runs. A new secret would not be the one the running plane holds, and
+  Live would read the new one at its next restart, so the two would refuse each other. Put the line back, or, once
+  nobody is on the plane, stop it (`sudo systemctl stop openvibe-live-media`) and install again;
 - the name is unknown, or Live's env file does not exist;
 - the release has no examples;
 - the unit does not run from the link.
+
+## What `validate live` says
+
+Each of these is a warning, so a Live deploy still goes on:
+- the plane is not installed;
+- the secret is missing or empty;
+- the link is missing or points at a release that is gone (the plane cannot start again);
+- the plane is more than two protocol versions behind Live's `current` (one or two behind is a note). Any difference
+  means Live does not use the plane until it is updated.
 
 ## Pruning
 
@@ -59,7 +74,6 @@ A Live deploy prunes old releases down to `release.keep`. It never removes:
 - `ovhost restart live-media --wait-idle [--to <release>]`: Live's update sequence, through the look
   (`scripts/media-plane-look.js`) and the same `PROTOCOL` check.
 - The plane in `ovhost status` (its release, whether it is idle, and whether it is attached).
-- `doctor` checks for a missing secret, a link to nowhere, or a plane that is behind.
 - Live's deploy idle check counting the streams the plane carries as not in the way.
 
 The unit example belongs to OpenVibe.Live. Its ffmpeg ignores the first stop signal, so without `TimeoutStopSec=5`
