@@ -500,7 +500,8 @@ function createFakeHost({ root = true, user = 'root', hostname = 'fake-host', st
         spec.pid = host.nextPid++;
         host.systemdRuns.push(spec);
         const r = host.onSystemdRun ? host.onSystemdRun(spec) : undefined;
-        if (r && r.code) return { stdout: '', stderr: '', ...r };
+        // A --wait run (the media plane's look) hands back its exit code and what it printed.
+        if (r && (r.code || r.stdout != null)) return { code: 0, stdout: '', stderr: '', ...r };
         if (!(r && r.exitedAtStart)) alivePids.add(spec.pid);
         host.addUnit(spec.unit, { mainPid: spec.pid, active: r && r.exitedAtStart ? 'failed' : 'active', transient: true });
         return { code: 0, stdout: '', stderr: '' };

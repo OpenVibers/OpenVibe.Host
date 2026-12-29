@@ -218,7 +218,8 @@
         "where": {
           "is_live": true
         },
-        "label": "live streams"
+        "label": "live streams",
+        "skipMediaPlaneStreams": false
       },
       "drain": {
         "policy": "refuse",
