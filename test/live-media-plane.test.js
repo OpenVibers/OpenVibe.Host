@@ -23,6 +23,7 @@ const PINNED = {
         unitFile: 'deploy/systemd/media-plane/openvibe-live-media.service.example',
         dropIns: { 'openvibe-live.service.d/media-plane.conf': 'deploy/systemd/media-plane/openvibe-live.service.d-media-plane.conf.example' },
         secret: 'LIVE_MEDIA_PLANE_SECRET',
+        protocolFile: 'server/media-plane/client.js',
         env: { LIVE_MEDIA_PLANE_SOCKET: '/run/openvibe-live-media/plane.sock' },
     },
 };
@@ -37,6 +38,8 @@ async function planeHost() {
     host.calls.length = 0;
     return host;
 }
+
+const finding = (r, re) => JSON.parse(r.out).findings.find((f) => re.test(f.message));
 
 const writes = (host) => host.calls.filter((c) => ['install', 'mv', 'ln'].includes(c.cmd) || (c.cmd === 'systemctl' && ['enable', 'start', 'restart', 'daemon-reload'].includes(c.args[0])));
 
@@ -155,6 +158,90 @@ runTests([
         assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
         ids = await host.releaseIds();
         assert.ok(!ids.includes(pinned) && ids.includes(next), ids.join(' '));
+    }),
+
+    test('install holds Live\'s lock: while a deploy (or another install) holds it, it refuses and writes nothing; it lets go after', async () => {
+        const host = await planeHost();
+        const env = host.read('/etc/openvibe/live.env');
+        host.put('/var/lib/openvibe-host/locks/live.lock', JSON.stringify({ pid: 4242, at: 'x' }));
+        host.alivePids.add(4242);
+        let r = await host.cli('install', 'live-media');
+        assert.strictEqual(r.code, 1, r.out);
+        assert.match(r.out, /another ovhost operation on live is running \(pid 4242.*nothing was done/);
+        assert.deepStrictEqual(writes(host), []);
+        assert.strictEqual(host.read('/etc/openvibe/live.env'), env, 'no secret written');
+        assert.strictEqual(await host.exec.readlink(LINK), null);
+        assert.strictEqual((await host.cli('install', 'live-media', '--dry-run')).code, 0, 'a dry run changes nothing and needs no lock');
+        host.alivePids.delete(4242);
+        await host.exec.removeFile('/var/lib/openvibe-host/locks/live.lock');
+        r = await host.cli('install', 'live-media');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.strictEqual(host.read('/var/lib/openvibe-host/locks/live.lock'), null, 'the lock is let go');
+        assert.strictEqual((await host.cli('deploy', 'live')).code, 0, 'a deploy after it takes the lock');
+    }),
+
+    test('a missing secret while the plane runs: install refuses and changes nothing (a new one would not match the plane\'s)', async () => {
+        const host = await planeHost();
+        Object.assign(host.units.get('openvibe-live-media.service'), { load: 'loaded', active: 'active', sub: 'running' });
+        const env = host.read('/etc/openvibe/live.env');
+        for (const args of [['install', 'live-media'], ['install', 'live-media', '--dry-run']]) {
+            const r = await host.cli(...args);
+            assert.strictEqual(r.code, 1, r.out);
+            assert.match(r.out, /LIVE_MEDIA_PLANE_SECRET is missing or empty in \/etc\/openvibe\/live\.env while openvibe-live-media\.service runs: .*Nothing was done\. .*sudo systemctl stop openvibe-live-media\.service/);
+        }
+        assert.deepStrictEqual(writes(host), []);
+        assert.strictEqual(host.read('/etc/openvibe/live.env'), env);
+        assert.strictEqual(await host.exec.readlink(LINK), null);
+        assert.strictEqual(host.read('/var/lib/openvibe-host/locks/live.lock'), null);
+    }),
+
+    test('validate live: the plane not installed is a warning, not an error; installed, it names a missing secret, a link to nowhere and a plane far behind', async () => {
+        const host = await planeHost();
+        let r = await host.cli('validate', 'live', '--json');
+        let f = finding(r, /openvibe-live-media\.service/);
+        assert.strictEqual(f.level, 'warn');
+        assert.match(f.message, /is not installed \(sudo ovhost install live-media\)/);
+        const unpinned = await liveHost({ auxiliaryUnits: [{ unit: 'openvibe-live-extra.service' }], unitSources: { 'openvibe-live.service': 'deploy/openvibe-live.service', 'openvibe-live-extra.service': 'deploy/extra.service' } });
+        unpinned.addUnit('openvibe-live-extra.service', { load: 'not-found' });
+        assert.strictEqual(finding(await unpinned.cli('validate', 'live', '--json'), /auxiliary openvibe-live-extra\.service/).level, 'error', 'an unpinned auxiliary unit not loaded is still an error');
+
+        host.push({ 'server/media-plane/client.js': 'const PROTOCOL = 1;\n' }, 'protocol 1');
+        assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
+        assert.strictEqual((await host.cli('install', 'live-media')).code, 0);
+        Object.assign(host.units.get('openvibe-live-media.service'), { load: 'loaded', active: 'active', sub: 'running' });
+        r = await host.cli('validate', 'live', '--json');
+        assert.ok(!finding(r, /LIVE_MEDIA_PLANE_SECRET|protocol|does not exist/), r.out);
+
+        host.push({ 'server/media-plane/client.js': 'const PROTOCOL = 4;   // the wire\n' }, 'protocol 4');
+        assert.strictEqual((await host.cli('deploy', 'live')).code, 0);
+        host.put('/etc/openvibe/live.env', host.read('/etc/openvibe/live.env').replace(/^LIVE_MEDIA_PLANE_SECRET=.*\n/m, ''), { mode: 0o600 });
+        r = await host.cli('validate', 'live', '--json');
+        f = finding(r, /protocol/);
+        assert.strictEqual(f.level, 'warn');
+        assert.match(f.message, /speaks protocol 1, live's current release 4: .*\(3 versions behind\)/);
+        assert.strictEqual(finding(r, /LIVE_MEDIA_PLANE_SECRET is missing in \/etc\/openvibe\/live\.env: .* refuse each other/).level, 'warn');
+        assert.ok(!JSON.stringify(JSON.parse(r.out)).match(/[0-9a-f]{64}/), 'no secret in the answer');
+
+        const target = await host.exec.readlink(LINK);
+        await host.exec.removeFile(LINK);
+        await host.exec.symlink('/opt/openvibe.live/releases/gone', LINK);
+        f = finding(await host.cli('validate', 'live', '--json'), /media-plane points at/);
+        assert.strictEqual(f.level, 'warn');
+        assert.match(f.message, /\/opt\/openvibe\.live\/releases\/gone, which does not exist: openvibe-live-media\.service cannot start again/);
+        assert.ok(target);
+    }),
+
+    test('plan live lists the plane apart: never installed or restarted by the deploy', async () => {
+        const host = await planeHost();
+        host.push({ 'server/index.js': 'next();' }, 'next');
+        const r = await host.cli('plan', 'live');
+        assert.strictEqual(r.code, 0, r.out);
+        assert.match(r.out, /pinned +openvibe-live-media\.service runs from \/opt\/openvibe\.live\/media-plane, its own release: this deploy neither installs nor restarts it \(sudo ovhost install live-media\)/);
+        assert.doesNotMatch(r.out, /openvibe-live-media\.service.*installed with the service/);
+        const json = JSON.parse((await host.cli('plan', 'live', '--json')).out);
+        const plan = json.plan || json;
+        assert.deepStrictEqual(plan.auxiliaryUnits, []);
+        assert.deepStrictEqual(plan.pinnedUnits, [{ unit: 'openvibe-live-media.service', name: 'live-media', link: LINK }]);
     }),
 
     test('the inventory refuses a pinned link outside the service, current itself, and a unitSources entry for it', () => {

@@ -167,6 +167,7 @@
               "openvibe-live.service.d/media-plane.conf": "deploy/systemd/media-plane/openvibe-live.service.d-media-plane.conf.example"
             },
             "secret": "LIVE_MEDIA_PLANE_SECRET",
+            "protocolFile": "server/media-plane/client.js",
             "env": {
               "LIVE_MEDIA_PLANE_SOCKET": "/run/openvibe-live-media/plane.sock"
             }
