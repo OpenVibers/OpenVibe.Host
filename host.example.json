@@ -155,6 +155,24 @@
         "openvibe-live.service"
       ],
       "socketUnit": "openvibe-live.socket",
+      "auxiliaryUnits": [
+        {
+          "unit": "openvibe-live-media.service",
+          "_note": "Live's media plane (OpenVibe.Live docs/media-plane.md): runs from its own pinned release, never current; no Live deploy installs, restarts or prunes it. sudo ovhost install live-media writes the unit and Live's drop-in from that release's examples, makes LIVE_MEDIA_PLANE_SECRET when missing and starts it; LIVE_MEDIA_PLANE (the switch) is the operator's. docs/live-media-plane.md",
+          "pinned": {
+            "name": "live-media",
+            "link": "/opt/openvibe.live/media-plane",
+            "unitFile": "deploy/systemd/media-plane/openvibe-live-media.service.example",
+            "dropIns": {
+              "openvibe-live.service.d/media-plane.conf": "deploy/systemd/media-plane/openvibe-live.service.d-media-plane.conf.example"
+            },
+            "secret": "LIVE_MEDIA_PLANE_SECRET",
+            "env": {
+              "LIVE_MEDIA_PLANE_SOCKET": "/run/openvibe-live-media/plane.sock"
+            }
+          }
+        }
+      ],
       "unitSources": {
         "openvibe-live.service": "deploy/systemd/release/openvibe-live.service",
         "openvibe-live.socket": "deploy/systemd/release/openvibe-live.socket",
