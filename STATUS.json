@@ -15,11 +15,11 @@
   "domain": "openvibe.host",
   "contracts": "openvibe-contracts v0.527.0",
   "sdk": "openvibe-sdk v0.274.0",
-  "shared": "openvibe-shared v4.605.0",
+  "shared": "openvibe-shared v4.611.0",
   "packages": [
     "openvibe-contracts v0.527.0",
     "openvibe-sdk v0.274.0",
-    "openvibe-shared v4.605.0"
+    "openvibe-shared v4.611.0"
   ],
   "capabilities": [
     "host.catalog.manage"
